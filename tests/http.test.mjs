@@ -1,3 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {readJSON} from '../lib/http.ts';
+import test from 'node:test';import assert from 'node:assert/strict';import {fetchJSON,readJSON} from '../lib/http.ts';
 test('valid JSON responses preserve record save results',async()=>{assert.deepEqual(await readJSON(Response.json({id:'record',ok:true})),{id:'record',ok:true});});
 test('empty and malformed backend responses give recovery guidance',async()=>{for(const body of ['', '<html>Gateway error</html>'])await assert.rejects(readJSON(new Response(body)),/Refresh records before trying again/);});
+test('safe JSON reads retry truncated and transient responses',async()=>{const original=globalThis.fetch;let calls=0;globalThis.fetch=async()=>{calls++;return calls===1?new Response('{"records":') : Response.json({records:["ok"]});};try{const {body}=await fetchJSON('https://example.test/api?mode=page',{},2);assert.deepEqual(body,{records:['ok']});assert.equal(calls,2);}finally{globalThis.fetch=original;}});

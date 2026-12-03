@@ -1,6 +1,6 @@
 "use client";
 
-import { readJSON } from "../lib/http";
+import { fetchJSON, readJSON } from "../lib/http";
 
 import { useEffect, useState, useRef, useMemo, type FormEvent } from "react";
 
@@ -348,10 +348,9 @@ export default function CRM() {
     );
   }
   async function loadWorkspace() {
-    const response = await fetch("/api/crm?mode=bootstrap", {
-      cache: "no-store",
-    });
-    const body = (await readJSON(response)) as State & { error?: string };
+    const { response, body } = await fetchJSON<State & { error?: string }>(
+      "/api/crm?mode=bootstrap",
+    );
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) setState(null);
       throw Error(body.error || "Unable to load CRM.");
@@ -434,12 +433,13 @@ export default function CRM() {
           owner: ownerFilter,
         });
         if (view === "enquiries") params.set("criteria", criteriaKey);
-        fetch("/api/crm?" + params, { signal: abort.signal })
-          .then(async (response) => {
-            const body = (await readJSON(response)) as typeof pageData & {
-              relatedRecords: CRMRecord[];
-              error?: string;
-            };
+        fetchJSON<
+          typeof pageData & {
+            relatedRecords: CRMRecord[];
+            error?: string;
+          }
+        >("/api/crm?" + params, { signal: abort.signal })
+          .then(({ response, body }) => {
             if (!response.ok)
               throw Error(body.error || "Unable to load records.");
             if (!abort.signal.aborted) {
@@ -521,17 +521,15 @@ export default function CRM() {
   }
 
   async function hydrateRecord(r: CRMRecord) {
-    const res = await fetch(
-      "/api/crm?id=" + encodeURIComponent(r.id) + "&recordModule=" + r.module,
-      { cache: "no-store" },
-    );
-    const body = (await readJSON(res)) as {
+    const { response: res, body } = await fetchJSON<{
       record: CRMRecord;
       relatedTasks?: CRMRecord[];
       relatedRecords?: CRMRecord[];
       stageHistory: StageEvent[];
       error?: string;
-    };
+    }>(
+      "/api/crm?id=" + encodeURIComponent(r.id) + "&recordModule=" + r.module,
+    );
     if (!res.ok) throw new Error(body.error || "Unable to open record.");
     setState((previous) =>
       previous
@@ -570,16 +568,14 @@ export default function CRM() {
     if (historyLoaded.current.has(record.id)) return;
     historyLoaded.current.add(record.id);
     try {
-      const response = await fetch(
-        "/api/crm?mode=history&recordHistoryId=" +
-          encodeURIComponent(record.id),
-        { cache: "no-store" },
-      );
-      const body = (await readJSON(response)) as {
+      const { response, body } = await fetchJSON<{
         recordIds: string[];
         stageHistory: StageEvent[];
         error?: string;
-      };
+      }>(
+        "/api/crm?mode=history&recordHistoryId=" +
+          encodeURIComponent(record.id),
+      );
       if (!response.ok)
         throw new Error(body.error || "Unable to load History.");
       const ids = new Set(body.recordIds);
@@ -953,16 +949,14 @@ export default function CRM() {
   }
 
   async function refreshTransition(r: CRMRecord) {
-    const response = await fetch(
-      "/api/crm?id=" + encodeURIComponent(r.id) + "&recordModule=" + r.module,
-      { cache: "no-store" },
-    );
-    const body = (await readJSON(response)) as {
+    const { response, body } = await fetchJSON<{
       record: CRMRecord;
       relatedTasks: CRMRecord[];
       stageHistory: StageEvent[];
       error?: string;
-    };
+    }>(
+      "/api/crm?id=" + encodeURIComponent(r.id) + "&recordModule=" + r.module,
+    );
     if (!response.ok)
       throw new Error(body.error || "Unable to refresh record.");
     const ids = new Set([r.id, ...body.relatedTasks.map((t) => t.id)]);
