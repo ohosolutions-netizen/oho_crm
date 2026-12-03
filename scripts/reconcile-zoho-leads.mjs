@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { config, rows, insert, update } from "../catalyst/client.mjs";
 import { project } from "../catalyst/projections.mjs";
 import { encodeNativePayload, decodeNativePayload } from "../catalyst/native-record-codec.mjs";
-import { leadId, enquiryId, sourceId } from "../catalyst/zoho-sync/engine.mjs";
+import { leadId, enquiryId, sourceId, sameLeadCompany } from "../catalyst/zoho-sync/engine.mjs";
 
 const dryRun = process.argv.includes("--dry-run");
 if (process.argv.includes("--production")) config.environment = "Production";
@@ -140,7 +140,11 @@ for (const row of leadRows) {
   decodedLeads.push({ row, record, data });
   if (data.zohoCRMId) existingByZoho.set(sourceId(data.zohoCRMId), { row, record, data });
   const key = phoneKey(data.phone);
-  if (key && !terminal.has(data.status)) activeByPhone.set(key, { row, record, data });
+  if (key && !terminal.has(data.status)) {
+    const matches = activeByPhone.get(key) || [];
+    matches.push({ row, record, data });
+    activeByPhone.set(key, matches);
+  }
 }
 for (const row of enquiryRows) {
   const frame = await payload(row);
@@ -186,7 +190,9 @@ for (const row of incoming) {
   if (existingEnquiryZoho.has(zohoId)) { stats.unchanged++; continue; }
   if (!phoneKey(row.Phone)) { stats.skippedMissingPhone++; continue; }
   const owner = userByName.get(norm(row["Lead Owner"])) || fallbackOwner;
-  const duplicate = activeByPhone.get(phoneKey(row.Phone));
+  const duplicate = (activeByPhone.get(phoneKey(row.Phone)) || []).find((candidate) =>
+    sameLeadCompany(candidate.data.companyName, row.Company),
+  );
   if (duplicate) {
     const id = enquiryId(zohoId), data = { enquiryId: duplicate.record.id, phone: row.Phone, email: row.Email || "", source: row["Lead Source"] || "Other", enquiryAt: dateParts(row["Created Time"]).date, status: "Booked", notes: row.Description || "Repeated enquiry received", zohoCRMId: zohoId };
     const record = { id, module: "leadEnquiries", title: `${title} enquiry`, owner_id: owner.id, company_id: duplicate.record.company_id, data: JSON.stringify(data), created_at: now, updated_at: now };
@@ -199,7 +205,9 @@ for (const row of incoming) {
   const state = emptyState(); state.records = [record]; const projected = project(state).Leads[0];
   if (!dryRun) projected.DataJson = await stored({ _nativeRecord: true, record, audit, references: [] });
   createRecords.push({ table: "Leads", row: projected }); audits.push(audit); stats.created++;
-  activeByPhone.set(phoneKey(row.Phone), { record, data });
+  const matches = activeByPhone.get(phoneKey(row.Phone)) || [];
+  matches.push({ record, data });
+  activeByPhone.set(phoneKey(row.Phone), matches);
 }
 
 if (!dryRun) {

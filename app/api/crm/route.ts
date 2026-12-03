@@ -50,6 +50,7 @@ import {
   receiveVoiceCallWebhook,
   startVoiceCall,
 } from "../../../lib/sarvam-call";
+import { sameLeadCompany } from "../../../lib/lead-identity";
 export const dynamic = "force-dynamic";
 export async function GET(req?: Request) {
   try {
@@ -905,6 +906,10 @@ export async function POST(req: Request) {
                   f.type === "enquiry" &&
                   old?.data.enquiryId === v &&
                   old.companyId === companyId
+                ) &&
+                !(
+                  ["enquiries", "opportunities"].includes(module) &&
+                  f.type === "contact"
                 ))
             )
               throw new APIError(
@@ -1150,7 +1155,18 @@ export async function POST(req: Request) {
                     record.module === "enquiries" &&
                     comparablePhone(record.data.phone) &&
                     comparablePhone(record.data.phone) ===
-                      comparablePhone(data.phone),
+                      comparablePhone(data.phone) &&
+                    sameLeadCompany(
+                      {
+                        companyId: record.companyId,
+                        companyName: record.data.companyName,
+                      },
+                      {
+                        companyId,
+                        companyName:
+                          selectedCompany?.title || data.companyName || "",
+                      },
+                    ),
                 )
                 .sort((a, z) => z.updatedAt.localeCompare(a.updatedAt))[0]
             : undefined;

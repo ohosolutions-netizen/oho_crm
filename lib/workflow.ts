@@ -256,8 +256,8 @@ export async function convertLead(c: Context, b: Record<string, unknown>) {
     const contact = records.find(
       (r) => r.id === contactId && r.module === "contacts",
     );
-    if (!contact || !canSee(c, contact) || contact.companyId !== companyId)
-      throw new APIError("Select a contact for the chosen company.");
+    if (!contact || !canSee(c, contact))
+      throw new APIError("Select a contact that you can access.");
   } else {
     if (!createContact)
       throw new APIError("Select a contact or choose Add a new contact.");

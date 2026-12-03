@@ -1,4 +1,7 @@
-import assert from 'node:assert/strict';import {sourceId,leadId,mapLead,fetchIncremental,replayStart,fetchFunctionIncremental} from '../catalyst/zoho-sync/engine.mjs';
+import assert from 'node:assert/strict';import {sourceId,leadId,mapLead,fetchIncremental,replayStart,fetchFunctionIncremental,sameLeadCompany} from '../catalyst/zoho-sync/engine.mjs';
+assert.equal(sameLeadCompany('VG Saraf Hospital','vg saraf hospital'),true);
+assert.equal(sameLeadCompany('VG Saraf Hospital','Another Company'),false);
+assert.equal(sameLeadCompany('','Another Company'),true);
 assert.equal(sourceId('zcrm_123'),'123');assert.equal(leadId('123'),leadId('zcrm_123'));assert.throws(()=>mapLead({id:'123',Last_Name:'Test',Created_Time:'2026-10-16T00:00:00Z'},'owner',new Date().toISOString()),/phone/);
 const mapped=mapLead({id:'124',Last_Name:'Test',Phone:'9999999999',Created_Time:'2026-10-16T00:00:00Z',Owner:{id:'4001',name:'V'}},'owner','2026-10-16T01:00:00Z','Vijith V');assert.equal(mapped.owner_id,'');assert.equal(JSON.parse(mapped.data).zohoCRMOwner,'Vijith V');assert.equal(JSON.parse(mapped.data).zohoCRMOwnerId,'4001');
 const known=new Set(['123']);let calls=0;const checkpoint='2026-10-15T00:00:00Z',now='2026-10-16T00:00:00Z';

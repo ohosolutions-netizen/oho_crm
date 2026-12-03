@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
 export const sourceId=value=>String(value||'').replace(/^zcrm_/, '');
+export const companyIdentity=value=>String(value||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+export function sameLeadCompany(existing,incoming){const a=companyIdentity(existing),b=companyIdentity(incoming);return !a||!b||a===b;}
 export function leadId(id){const hex=createHash('sha256').update('oho:zoho-lead:'+sourceId(id)).digest('hex').slice(0,32);return hex.slice(0,8)+'-'+hex.slice(8,12)+'-5'+hex.slice(13,16)+'-a'+hex.slice(17,20)+'-'+hex.slice(20);}
 export function enquiryId(id){const hex=createHash('sha256').update('oho:zoho-enquiry:'+sourceId(id)).digest('hex').slice(0,32);return hex.slice(0,8)+'-'+hex.slice(8,12)+'-5'+hex.slice(13,16)+'-b'+hex.slice(17,20)+'-'+hex.slice(20);}
 export function replayStart(checkpoint,overlapSeconds=120){const time=Date.parse(checkpoint);if(!Number.isFinite(time))throw Error('Invalid sync checkpoint');return new Date(time-overlapSeconds*1000).toISOString().replace(/\.\d{3}Z$/,'Z');}

@@ -312,7 +312,6 @@ export default function ConvertLeadDialog({ lead, state, close, save }: Props) {
                   </span>
                   <RecordLookup
                     module="contacts"
-                    companyId={v.companyId}
                     label="Contact"
                     value={v.contactId}
                     onChange={(value) => set("contactId", value)}
