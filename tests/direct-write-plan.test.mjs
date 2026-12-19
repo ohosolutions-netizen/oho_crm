@@ -45,8 +45,8 @@ test("single-record stage and follow-up changes use direct storage", () => {
   );
 });
 
-test("multi-record stage changes retain the transaction path", () => {
-  for (const targetStage of ["Discovery scheduled", "Proposal sent", "Accepted"])
+test("proposal mutations retain the transaction path", () => {
+  for (const targetStage of ["Proposal sent", "Accepted"])
     assert.equal(
       directActionEligible({
         kind: "transition",
@@ -56,15 +56,24 @@ test("multi-record stage changes retain the transaction path", () => {
       }),
       false,
     );
-  assert.equal(
-    directActionEligible({
+});
+
+test("meeting creation and linked task closure use direct multi-record storage", () => {
+  for (const input of [
+    {
       kind: "transition",
       operation: "edit",
-      targetStage: "Not Contacted",
+      targetStage: "Discovery scheduled",
+      data: {},
+    },
+    {
+      kind: "transition",
+      operation: "edit",
+      targetStage: "Discovery completed",
       data: { taskDisposition: "Close" },
-    }),
-    false,
-  );
+    },
+  ])
+    assert.equal(directActionEligible(input), true);
 });
 
 test("possible duplicate lead creates retain the transaction path", () => {

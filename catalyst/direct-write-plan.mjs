@@ -25,10 +25,7 @@ export function directActionEligible(input) {
   if (input?.operation !== "edit") return false;
   if (["stage-override", "followup"].includes(input?.kind)) return true;
   if (input?.kind !== "transition") return false;
-  if (["Discovery scheduled", "Proposal sent", "Accepted"].includes(input.targetStage))
+  if (["Proposal sent", "Accepted"].includes(input.targetStage))
     return false;
-  const data = input.data || {};
-  if (data.taskDisposition === "Close") return false;
-  if (data.closedTaskIds && data.closedTaskIds !== "[]") return false;
   return true;
 }
