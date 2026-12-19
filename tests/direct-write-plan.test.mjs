@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   directRecordEligible,
+  directActionEligible,
   leadPhoneTail,
 } from "../catalyst/direct-write-plan.mjs";
 
@@ -21,6 +22,48 @@ test("unique lead creates and lead edits use direct storage", () => {
       module: "enquiries",
     }),
     true,
+  );
+});
+
+test("single-record stage and follow-up changes use direct storage", () => {
+  assert.equal(
+    directActionEligible({
+      kind: "transition",
+      operation: "edit",
+      targetStage: "Discovery to be Scheduled",
+      data: { taskDisposition: "Keep" },
+    }),
+    true,
+  );
+  assert.equal(
+    directActionEligible({ kind: "followup", operation: "edit" }),
+    true,
+  );
+  assert.equal(
+    directActionEligible({ kind: "stage-override", operation: "edit" }),
+    true,
+  );
+});
+
+test("multi-record stage changes retain the transaction path", () => {
+  for (const targetStage of ["Discovery scheduled", "Proposal sent", "Accepted"])
+    assert.equal(
+      directActionEligible({
+        kind: "transition",
+        operation: "edit",
+        targetStage,
+        data: {},
+      }),
+      false,
+    );
+  assert.equal(
+    directActionEligible({
+      kind: "transition",
+      operation: "edit",
+      targetStage: "Not Contacted",
+      data: { taskDisposition: "Close" },
+    }),
+    false,
   );
 });
 

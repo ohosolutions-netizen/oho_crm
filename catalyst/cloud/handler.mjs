@@ -1,5 +1,5 @@
-import {nativeWorkingState,mergeNativeRecords,recoverNativeLeases,syncAuthenticationSettings,hasLeadPhoneMatch} from '../native-store.mjs';
-import {directRecordEligible} from '../direct-write-plan.mjs';
+import {nativeWorkingState,nativePageWorkingState,mergeNativeRecords,recoverNativeLeases,syncAuthenticationSettings,hasLeadPhoneMatch} from '../native-store.mjs';
+import {directRecordEligible,directActionEligible} from '../direct-write-plan.mjs';
 import catalyst from 'zcatalyst-sdk-node';
 import {gzipSync} from 'node:zlib';
 import {requestContext} from './context.mjs';
@@ -20,12 +20,13 @@ export default async function handler(req,res){
       let input;try{input=body?JSON.parse(body):null;}catch{throw Object.assign(new Error('Invalid request body.'),{status:400});}
       const bootstrap=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='bootstrap';
       const history=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='history'&&url.searchParams.get('recordHistoryId');
+      const page=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='page'&&url.searchParams.get('module')!=='followups';
       const webhook=path.endsWith('/api/sarvam/webhook');
       // Authentication mutates password/session settings and must be committed atomically.
       // Direct/native mode is reserved for isolated CRM record mutations.
       const duplicateLeadPhone=req.method==='POST'&&input?.kind==='record'&&input?.module==='enquiries'&&input?.operation==='create'?await hasLeadPhoneMatch(input):false;
-      const simple=bootstrap||history||webhook||path.endsWith('/api/crm')&&(req.method==='GET'&&url.searchParams.get('id')||req.method==='POST'&&['note','voice-call','lead-view'].includes(input?.kind)||req.method==='POST'&&directRecordEligible(input,duplicateLeadPhone));
-      let working;if(simple)try{working=await nativeWorkingState(webhook?{id:url.searchParams.get('leadId'),module:'enquiries',operation:'edit'}:input||{id:history||url.searchParams.get('id'),module:url.searchParams.get('recordModule'),operation:bootstrap?'bootstrap':'read'},bootstrap||path.endsWith('/api/identity'));}catch(e){if(e.status!==428)throw e;}
+      const simple=bootstrap||history||page||webhook||path.endsWith('/api/crm')&&(req.method==='GET'&&url.searchParams.get('id')||req.method==='POST'&&['note','voice-call','lead-view'].includes(input?.kind)||req.method==='POST'&&(directRecordEligible(input,duplicateLeadPhone)||directActionEligible(input)));
+      let working;if(page)working=await nativePageWorkingState(url.searchParams.get('module'));else if(simple)try{working=await nativeWorkingState(webhook?{id:url.searchParams.get('leadId'),module:'enquiries',operation:'edit'}:input||{id:history||url.searchParams.get('id'),module:url.searchParams.get('recordModule'),operation:bootstrap?'bootstrap':'read'},bootstrap||path.endsWith('/api/identity'));}catch(e){if(e.status!==428)throw e;}
       if(working){c.db=memory(working.state);c.direct=true;c.nativeRegistry=working.registry;c.revision=0;}
       else{const commit=await latest();if(!commit)throw new Error('CRM migration has not completed.');const loaded=await loadDatabase(commit);c.db=loaded.db;c.revision=loaded.revision;const now=Date.now(),stale=!loaded.nativeMergedAt||now-loaded.nativeMergedAt>15000;if(stale){await mergeNativeRecords(c.db,commit.CommittedAt,req.method==='POST');loaded.nativeMergedAt=now;}if(req.method==='POST')await recoverNativeLeases(c.db);}
 
