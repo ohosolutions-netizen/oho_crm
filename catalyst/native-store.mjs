@@ -13,10 +13,48 @@ const confirmedAudits=new Set();
 async function repairAudit(audit){if(!audit||confirmedAudits.has(audit.id))return;const existing=await rows('AuditLog','AppId='+quote(audit.id));if(!existing.length)await writeAudit(audit);confirmedAudits.add(audit.id);}
 async function writeAudit(audit){const state=empty();state.audit=[audit];const row=project(state).AuditLog[0];row.DataJson=await stored(audit);await insert('AuditLog',[row]);confirmedAudits.add(audit.id);if(confirmedAudits.size>50000)confirmedAudits.clear();}
 export async function metadata(){const [commit,marker,sessions]=await Promise.all([first('BackendCommits',"AppId LIKE '*:config:*'",'ORDER BY Revision DESC'),first('Settings',"SettingKey='native_configuration_revision' AND IsDeleted=false"),rows('Settings',"SettingKey LIKE 'session:*' AND IsDeleted=false")]);if(commit&&String(marker?.SettingValue)!==String(commit.Revision))throw fail('User configuration requires the transaction path.',428);const state=empty();const batches=await Promise.all(['Roles','Profiles','Users'].map(table=>rows(table,'IsDeleted=false')));for(let i=0;i<3;i++){const key=['roles','profiles','users'][i];for(const row of batches[i]){const value=await payload(row);if(!value)throw fail('User configuration requires reconciliation.',503);state[key].push(value);}}for(const row of sessions)if(row.SettingKey)state.settings.push({key:row.SettingKey,value:row.SettingValue||''});return state;}
-export async function nativePageWorkingState(module){const table=nativeTables[module];if(!table)return null;const state=await metadata(),registry=new Map();const add=async(row,sourceTable)=>{const frame=await payload(row);if(!frame)return;const record=frame.record||frame;if(!record?.id||typeof record.data!=='string')throw fail('Invalid stored record.',503);if(row.IsDeleted===true||row.IsDeleted===1||row.IsDeleted==='true')return;const prior=registry.get(record.id);if(!prior||prior.record.updated_at<=record.updated_at)registry.set(record.id,{row,record,frame,table:sourceTable});includeFrameAudits(state,frame);};await Promise.all((await rows(table,'IsDeleted=false')).map(row=>add(row,table)));if(module==='enquiries')await Promise.all((await rows('Enquiries','IsDeleted=false')).map(row=>add(row,'Enquiries')));const companyIds=[...new Set([...registry.values()].map(value=>value.record.company_id).filter(Boolean))];for(let i=0;i<companyIds.length;i+=100)await Promise.all((await rows('Companies','AppId IN ('+companyIds.slice(i,i+100).map(quote).join(',')+') AND IsDeleted=false')).map(row=>add(row,'Companies')));state.records=[...registry.values()].map(value=>value.record);state.audit=[...new Map(state.audit.map(audit=>[audit.id,audit])).values()];return {state,registry};}
+export async function nativePageWorkingState(module,state,ownerWhere){
+  const table=nativeTables[module];if(!table)return null;
+  const registry=new Map();
+  const add=async(row,sourceTable)=>{
+    const frame=await payload(row);if(!frame)throw fail('Stored record requires reconciliation.',503);
+    const record=frame.record||frame;
+    if(!record?.id||typeof record.data!=='string')throw fail('Invalid stored record.',503);
+    if(row.IsDeleted===true||row.IsDeleted===1||row.IsDeleted==='true')return;
+    const prior=registry.get(record.id);
+    if(!prior||prior.record.updated_at<=record.updated_at)registry.set(record.id,{row,record,frame,table:sourceTable});
+  };
+  await Promise.all((await rows(table,'('+ownerWhere+') AND IsDeleted=false')).map(row=>add(row,table)));
+  const leadIds=module==='enquiries'?[...registry.keys()]:[];
+  // Counters only need enquiries attached to the selected owner's leads.
+  for(let i=0;i<leadIds.length;i+=100)
+    await Promise.all((await rows('Enquiries','LeadAppId IN ('+leadIds.slice(i,i+100).map(quote).join(',')+') AND IsDeleted=false')).map(row=>add(row,'Enquiries')));
+  const companyIds=[...new Set([...registry.values()].map(value=>value.record.company_id).filter(Boolean))];
+  for(let i=0;i<companyIds.length;i+=100)
+    await Promise.all((await rows('Companies','AppId IN ('+companyIds.slice(i,i+100).map(quote).join(',')+') AND IsDeleted=false')).map(row=>add(row,'Companies')));
+  state.records=[...registry.values()].map(value=>value.record);
+  return {state,registry};
+}
 export async function hasLeadPhoneMatch(body){const tail=leadPhoneTail(body);if(!tail)return false;return !!(await first('Leads','Phone LIKE '+quote('*'+tail)+' AND IsDeleted=false'));}
 export async function nativeWorkingState(body,identityOnly=false){const state=await metadata();if(!state.users.length)return null;if(identityOnly){if(body.operation==='bootstrap')for(const row of await rows('Settings',"SettingKey LIKE 'lead-view:*' AND IsDeleted=false"))if(row.SettingKey)state.settings.push({key:row.SettingKey,value:row.SettingValue||''});return {state,registry:new Map()};}const registry=new Map(),selected=new Set([body.id,body.companyId,...Object.values(body.data||{}).filter(v=>typeof v==='string'&&/^[0-9a-f-]{36}$/i.test(v))].filter(Boolean)),leadMutation=body.kind==='record'&&body.module==='enquiries'&&['create','edit'].includes(body.operation),targetedAction=['transition','stage-override','followup'].includes(body.kind),phoneTail=leadMutation&&body.operation==='create'?leadPhoneTail(body):'';
   if(body.kind==='lead-view'){for(const row of await rows('Settings',"SettingKey LIKE 'lead-view:*' AND IsDeleted=false"))if(row.SettingKey)state.settings.push({key:row.SettingKey,value:row.SettingValue||''});return {state,registry};}
+  if(body.operation==='history'){
+    const add=async(row,table)=>{const frame=await payload(row),record=frame?.record||frame;if(!record?.id||typeof record.data!=='string')throw fail('Invalid stored record.',503);registry.set(record.id,{row,record,frame,table});includeFrameAudits(state,frame);};
+    await Promise.all(Object.entries(nativeTables).map(async([,table])=>{for(const row of await rows(table,'AppId='+quote(body.id)+' AND IsDeleted=false'))await add(row,table);}));
+    const parent=registry.get(body.id)?.record;
+    const leadId=parent?.module==='opportunities'?JSON.parse(parent.data).enquiryId:'';
+    if(leadId)for(const row of await rows('Leads','AppId='+quote(leadId)+' AND IsDeleted=false'))await add(row,'Leads');
+    await Promise.all([...registry.keys()].map(async id=>{
+      const [notes,audits]=await Promise.all([
+        rows('Settings','SettingKey LIKE '+quote('zoho-note:'+id+':*')+' AND IsDeleted=false'),
+        rows('AuditLog','Target IN ('+quote('record:'+id)+','+quote('lead:'+id)+') AND IsDeleted=false')
+      ]);
+      const decoded=await Promise.all(notes.map(payload));for(const value of decoded)if(value?.key&&value.value)state.settings.push(value);
+      for(const value of await Promise.all(audits.map(payload)))if(value?.id&&!state.audit.some(a=>a.id===value.id))state.audit.push(value);
+    }));
+    state.records=[...registry.values()].map(value=>value.record);
+    return {state,registry};
+  }
   const jobs=Object.entries(nativeTables).map(async([module,table])=>{if(['enquiries','leadEnquiries'].includes(module)&&!selected.size&&!phoneTail)return;let where;if(body.operation==='read'&&body.id)where=recordReadWhere(module,body.id,quote,body.module);else if(leadMutation){const conditions=selected.size?['AppId IN ('+[...selected].map(quote).join(',')+')']:[];if(module==='enquiries'&&phoneTail)conditions.push('Phone LIKE '+quote('*'+phoneTail));where=(conditions.length?'('+conditions.join(' OR ')+')':'0=1')+' AND IsDeleted=false';}else if(targetedAction){const conditions=selected.size?['AppId IN ('+[...selected].map(quote).join(',')+')']:[];if(module==='activities'&&body.id)conditions.push('LeadAppId='+quote(body.id),'OpportunityAppId='+quote(body.id));if(module==='proposals'&&body.id)conditions.push('OpportunityAppId='+quote(body.id));where=(conditions.length?'('+conditions.join(' OR ')+')':'0=1')+' AND IsDeleted=false';}else where=['enquiries','leadEnquiries'].includes(module)?(selected.size?'AppId IN ('+[...selected].map(quote).join(',')+')':'0=1'):'IsDeleted=false';for(const row of await rows(table,where)){const frame=await payload(row);if(!frame){if(selected.has(row.AppId))throw fail('Full record requires the transaction path.',428);continue;}const record=frame.record||frame;if(row.IsDeleted===true||row.IsDeleted===1||row.IsDeleted==='true')continue;if(!record.id||typeof record.data!=='string')throw fail('Invalid stored record.',503);if(selected.has(record.id)&&String(row.EntityUpdatedAt||'').startsWith('lock:'))throw fail('This record requires the transaction path.',428);const prior=registry.get(record.id);if(!prior||prior.record.updated_at<=record.updated_at)registry.set(record.id,{row,record,frame,table});state.records.push(record);includeFrameAudits(state,frame);}});await Promise.all(jobs);
   if(body.operation==='read'&&body.id){
     const parent=registry.get(body.id)?.record;if(parent){const d=JSON.parse(parent.data),ids=[parent.company_id,d.enquiryId,d.contactId,d.opportunityId,d.proposalId,d.acceptedProposalId,d.convertedOpportunityId].filter(id=>id&&!registry.has(id));

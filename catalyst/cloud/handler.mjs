@@ -1,4 +1,7 @@
-import {nativeWorkingState,nativePageWorkingState,mergeNativeRecords,recoverNativeLeases,syncAuthenticationSettings,hasLeadPhoneMatch} from '../native-store.mjs';
+import {metadata,nativeWorkingState,nativePageWorkingState,mergeNativeRecords,recoverNativeLeases,syncAuthenticationSettings,hasLeadPhoneMatch} from '../native-store.mjs';
+import {pageOwnerWhere} from '../page-owner-scope.mjs';
+import {quote} from './client.mjs';
+import {visibleOwner} from '../../lib/model.ts';
 import {directRecordEligible,directActionEligible} from '../direct-write-plan.mjs';
 import catalyst from 'zcatalyst-sdk-node';
 import {gzipSync} from 'node:zlib';
@@ -6,12 +9,17 @@ import {requestContext} from './context.mjs';
 import {latest,restore,memory} from '../state.mjs';
 import * as crm from '../../app/api/crm/route.ts';
 import * as identity from '../../app/api/identity/route.ts';
-import {configurePasswordResetEmailSender} from '../../lib/server.ts';
+import {configurePasswordResetEmailSender,context} from '../../lib/server.ts';
 import {documents} from './documents.mjs';
 let cached,tail=Promise.resolve();
 async function loadDatabase(commit){if(cached?.revision===commit.Revision)return cached;cached?.db.close();cached=undefined;const restored=await restore(commit);return cached={revision:restored.revision,db:memory(restored.state),count:restored.state.records.length};}
 export default async function handler(req,res){
-  let release;const before=tail;tail=new Promise(resolve=>{release=resolve;});await before;
+  const started=performance.now();let ready=started,queued=0;
+  let release;
+  const acquire=async()=>{if(release)return;const waiting=performance.now();const before=tail;tail=new Promise(resolve=>{release=resolve;});await before;queued+=performance.now()-waiting;};
+  // Mutations and checkpoint-backed requests share a database. Native GETs
+  // have their own database and must not queue behind an unrelated slow read.
+  if(!['GET','HEAD'].includes(req.method))await acquire();
   const c={req,app:catalyst.initialize(req,{scope:'admin'})};
   await requestContext.run(c,async()=>{
     try{
@@ -26,10 +34,19 @@ export default async function handler(req,res){
       // Direct/native mode is reserved for isolated CRM record mutations.
       const duplicateLeadPhone=req.method==='POST'&&input?.kind==='record'&&input?.module==='enquiries'&&input?.operation==='create'?await hasLeadPhoneMatch(input):false;
       const simple=bootstrap||history||page||webhook||path.endsWith('/api/crm')&&(req.method==='GET'&&url.searchParams.get('id')||req.method==='POST'&&['note','voice-call','lead-view'].includes(input?.kind)||req.method==='POST'&&(directRecordEligible(input,duplicateLeadPhone)||directActionEligible(input)));
-      let working;if(page)working=await nativePageWorkingState(url.searchParams.get('module'));else if(simple)try{working=await nativeWorkingState(webhook?{id:url.searchParams.get('leadId'),module:'enquiries',operation:'edit'}:input||{id:history||url.searchParams.get('id'),module:url.searchParams.get('recordModule'),operation:bootstrap?'bootstrap':'read'},bootstrap||path.endsWith('/api/identity'));}catch(e){if(e.status!==428)throw e;}
+      let working;
+      if(page)try{
+        const state=await metadata();c.db=memory(state);c.direct=true;c.nativeRegistry=new Map();
+        const user=await context();
+        const ownerWhere=pageOwnerWhere(url.searchParams,user.me.id,user.members.filter(member=>visibleOwner(user.me,member,user.roles)).map(member=>member.id),quote);
+        working=await nativePageWorkingState(url.searchParams.get('module'),state,ownerWhere);
+        c.db.close();c.db=undefined;c.direct=false;
+      }catch(e){if(e.status!==428)throw e;}
+      else if(simple)try{working=await nativeWorkingState(webhook?{id:url.searchParams.get('leadId'),module:'enquiries',operation:'edit'}:input||{id:history||url.searchParams.get('id'),module:url.searchParams.get('recordModule'),operation:bootstrap?'bootstrap':history?'history':'read'},bootstrap||path.endsWith('/api/identity'));}catch(e){if(e.status!==428)throw e;}
       if(working){c.db=memory(working.state);c.direct=true;c.nativeRegistry=working.registry;c.revision=0;}
-      else{const commit=await latest();if(!commit)throw new Error('CRM migration has not completed.');const loaded=await loadDatabase(commit);c.db=loaded.db;c.revision=loaded.revision;const now=Date.now(),stale=!loaded.nativeMergedAt||now-loaded.nativeMergedAt>15000;if(stale){await mergeNativeRecords(c.db,commit.CommittedAt,req.method==='POST');loaded.nativeMergedAt=now;}if(req.method==='POST')await recoverNativeLeases(c.db);}
+      else{await acquire();const commit=await latest();if(!commit)throw new Error('CRM migration has not completed.');const loaded=await loadDatabase(commit);c.db=loaded.db;c.revision=loaded.revision;const now=Date.now(),stale=!loaded.nativeMergedAt||now-loaded.nativeMergedAt>15000;if(stale){await mergeNativeRecords(c.db,commit.CommittedAt,req.method==='POST');loaded.nativeMergedAt=now;}if(req.method==='POST')await recoverNativeLeases(c.db);}
 
+      ready=performance.now();
       if(path.endsWith('/api/health')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({backend:'Zoho Catalyst',revision:c.revision,records:c.db.prepare('SELECT COUNT(*) AS count FROM records').get().count}));return;}
       if(path.endsWith('/api/documents')){let bytes;if(req.method==='POST'){if(Buffer.isBuffer(req.body))bytes=req.body;else{const parts=[];let size=0;for await(const part of req){size+=part.length;if(size>5*1024*1024)throw Object.assign(new Error('Choose a document up to 5 MB.'),{status:413});parts.push(part);}bytes=Buffer.concat(parts);}}const response=await documents(req,new URL(req.url,'https://'+req.headers.host),bytes);res.statusCode=response.status;for(const[k,v]of response.headers)res.setHeader(k,v);res.end(Buffer.from(await response.arrayBuffer()));return;}
 
@@ -48,8 +65,9 @@ export default async function handler(req,res){
       if(path.endsWith('/api/crm')&&input?.kind==='user'&&input?.operation==='reset-password'&&response.ok)await syncAuthenticationSettings(c.db);
       if(req.method==='POST'&&path.endsWith('/api/crm')&&response.ok&&c.changedRecordIds&&['record','transition','stage-override','followup','convert','note','voice-call'].includes(input?.kind)){const reply=await response.json();response=Response.json({...reply,changes:await crm.changedRecords([...c.changedRecordIds])},{headers:{'Cache-Control':'no-store'}});}
       res.statusCode=response.status;for(const[k,v]of response.headers)res.setHeader(k,v);res.setHeader('X-OHO-Backend','Catalyst');res.setHeader('X-OHO-Revision',c.direct?'native':String(c.revision));res.setHeader('X-OHO-Storage',c.direct?'native-record':'transaction');
+      res.setHeader('Server-Timing',`queue;dur=${queued.toFixed(1)},load;dur=${(ready-started-queued).toFixed(1)},route;dur=${(performance.now()-ready).toFixed(1)}`);
       const payload=Buffer.from(await response.text());if(payload.length>50000&&String(req.headers['accept-encoding']||'').includes('gzip')){res.setHeader('Content-Encoding','gzip');res.setHeader('Vary','Accept-Encoding');res.end(gzipSync(payload));}else res.end(payload);
     }catch(e){console.error('CRM request failed:',e.message);res.statusCode=e.status||503;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({error:e.status?e.message:'Catalyst backend unavailable. Please retry shortly.'} ));}
-    finally{if(c.direct){c.db?.close();if(c.changedRecordIds&&cached)cached.nativeMergedAt=0;}if(cached&&c.db===cached.db)cached.revision=c.revision;release();}
+    finally{if(c.direct){c.db?.close();if(c.changedRecordIds&&cached)cached.nativeMergedAt=0;}if(cached&&c.db===cached.db)cached.revision=c.revision;release?.();}
   });
 }
