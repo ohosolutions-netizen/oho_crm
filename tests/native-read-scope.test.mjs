@@ -48,6 +48,12 @@ test('page and history readers issue scoped queries and preserve notes and multi
     assert.equal(calls.find(call => call.table === 'Enquiries').where, "LeadAppId IN ('lead') AND IsDeleted=false");
     assert.ok(!calls.some(call => call.table === 'AuditLog'));
     calls.length = 0;
+    const home = await store.nativeHomeWorkingState(empty(), 'me', ['enquiries']);
+    assert.equal(home.state.records[0].id, 'lead');
+    assert.ok(calls.some(call => call.table === 'Leads' && call.where === "OwnerAppId='me' AND IsDeleted=false"));
+    assert.ok(calls.find(call => call.table === 'AuditLog').where.includes('EventTime>='));
+    assert.ok(!calls.some(call => ['Activities', 'Proposals', 'BackendCommits'].includes(call.table)));
+    calls.length = 0;
     const history = await store.nativeWorkingState({ id: 'lead', operation: 'history' });
     // metadata() returns no users in this fixture, so supply an actual user row.
     assert.equal(history, null);

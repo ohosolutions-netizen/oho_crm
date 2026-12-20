@@ -1,7 +1,7 @@
-import {metadata,nativeWorkingState,nativePageWorkingState,mergeNativeRecords,recoverNativeLeases,syncAuthenticationSettings,hasLeadPhoneMatch} from '../native-store.mjs';
+import {metadata,nativeWorkingState,nativePageWorkingState,nativeHomeWorkingState,mergeNativeRecords,recoverNativeLeases,syncAuthenticationSettings,hasLeadPhoneMatch} from '../native-store.mjs';
 import {pageOwnerWhere} from '../page-owner-scope.mjs';
 import {quote} from './client.mjs';
-import {visibleOwner} from '../../lib/model.ts';
+import {visibleOwner,hasPermission} from '../../lib/model.ts';
 import {directRecordEligible,directActionEligible} from '../direct-write-plan.mjs';
 import catalyst from 'zcatalyst-sdk-node';
 import {gzipSync} from 'node:zlib';
@@ -29,17 +29,18 @@ export default async function handler(req,res){
       const bootstrap=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='bootstrap';
       const history=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='history'&&url.searchParams.get('recordHistoryId');
       const page=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='page'&&url.searchParams.get('module')!=='followups';
+      const home=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='home';
       const webhook=path.endsWith('/api/sarvam/webhook');
       // Authentication mutates password/session settings and must be committed atomically.
       // Direct/native mode is reserved for isolated CRM record mutations.
       const duplicateLeadPhone=req.method==='POST'&&input?.kind==='record'&&input?.module==='enquiries'&&input?.operation==='create'?await hasLeadPhoneMatch(input):false;
       const simple=bootstrap||history||page||webhook||path.endsWith('/api/crm')&&(req.method==='GET'&&url.searchParams.get('id')||req.method==='POST'&&['note','voice-call','lead-view'].includes(input?.kind)||req.method==='POST'&&(directRecordEligible(input,duplicateLeadPhone)||directActionEligible(input)));
       let working;
-      if(page)try{
+      if(page||home)try{
         const state=await metadata();c.db=memory(state);c.direct=true;c.nativeRegistry=new Map();
         const user=await context();
         const ownerWhere=pageOwnerWhere(url.searchParams,user.me.id,user.members.filter(member=>visibleOwner(user.me,member,user.roles)).map(member=>member.id),quote);
-        working=await nativePageWorkingState(url.searchParams.get('module'),state,ownerWhere);
+        working=home?await nativeHomeWorkingState(state,user.me.id,['enquiries','opportunities','activities','invoices','projects'].filter(module=>hasPermission(user.permissions,module,'view'))):await nativePageWorkingState(url.searchParams.get('module'),state,ownerWhere);
         c.db.close();c.db=undefined;c.direct=false;
       }catch(e){if(e.status!==428)throw e;}
       else if(simple)try{working=await nativeWorkingState(webhook?{id:url.searchParams.get('leadId'),module:'enquiries',operation:'edit'}:input||{id:history||url.searchParams.get('id'),module:url.searchParams.get('recordModule'),operation:bootstrap?'bootstrap':history?'history':'read'},bootstrap||path.endsWith('/api/identity'));}catch(e){if(e.status!==428)throw e;}

@@ -36,6 +36,20 @@ export async function nativePageWorkingState(module,state,ownerWhere){
   return {state,registry};
 }
 export async function hasLeadPhoneMatch(body){const tail=leadPhoneTail(body);if(!tail)return false;return !!(await first('Leads','Phone LIKE '+quote('*'+tail)+' AND IsDeleted=false'));}
+export async function nativeHomeWorkingState(state,ownerId,allowedModules){
+  const registry=new Map();
+  const add=async(row,table)=>{const frame=await payload(row),record=frame?.record||frame;if(!record?.id||typeof record.data!=='string')throw fail('Invalid stored record.',503);registry.set(record.id,{row,record,frame,table});includeFrameAudits(state,frame);};
+  await Promise.all(allowedModules.map(async module=>{const table=nativeTables[module];for(const row of await rows(table,'OwnerAppId='+quote(ownerId)+' AND IsDeleted=false'))await add(row,table);}));
+  const ownedIds=[...registry.keys()];
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
+  const since=new Date(today+'T00:00:00+05:30').toISOString();
+  for(let i=0;i<ownedIds.length;i+=50){const targets=ownedIds.slice(i,i+50).flatMap(id=>['record:'+id,'lead:'+id]);const auditRows=await rows('AuditLog','Target IN ('+targets.map(quote).join(',')+') AND EventTime>='+quote(since)+' AND IsDeleted=false');for(const audit of await Promise.all(auditRows.map(payload)))if(audit?.id&&!state.audit.some(value=>value.id===audit.id))state.audit.push(audit);}
+  const parentIds=[...new Set([...registry.values()].filter(value=>value.record.module==='activities').map(value=>{const data=JSON.parse(value.record.data);return data.enquiryId||data.opportunityId;}).filter(id=>id&&!registry.has(id)))];
+  for(let i=0;i<parentIds.length;i+=100)await Promise.all(['Leads','Opportunities'].map(async table=>{for(const row of await rows(table,'AppId IN ('+parentIds.slice(i,i+100).map(quote).join(',')+') AND IsDeleted=false'))await add(row,table);}));
+  const companies=[...new Set([...registry.values()].map(value=>value.record.company_id).filter(id=>id&&!registry.has(id)))];
+  for(let i=0;i<companies.length;i+=100)for(const row of await rows('Companies','AppId IN ('+companies.slice(i,i+100).map(quote).join(',')+') AND IsDeleted=false'))await add(row,'Companies');
+  state.records=[...registry.values()].map(value=>value.record);return {state,registry};
+}
 export async function nativeWorkingState(body,identityOnly=false){const state=await metadata();if(!state.users.length)return null;if(identityOnly){if(body.operation==='bootstrap')for(const row of await rows('Settings',"SettingKey LIKE 'lead-view:*' AND IsDeleted=false"))if(row.SettingKey)state.settings.push({key:row.SettingKey,value:row.SettingValue||''});return {state,registry:new Map()};}const registry=new Map(),selected=new Set([body.id,body.companyId,...Object.values(body.data||{}).filter(v=>typeof v==='string'&&/^[0-9a-f-]{36}$/i.test(v))].filter(Boolean)),leadMutation=body.kind==='record'&&body.module==='enquiries'&&['create','edit'].includes(body.operation),targetedAction=['transition','stage-override','followup'].includes(body.kind),phoneTail=leadMutation&&body.operation==='create'?leadPhoneTail(body):'';
   if(body.kind==='lead-view'){for(const row of await rows('Settings',"SettingKey LIKE 'lead-view:*' AND IsDeleted=false"))if(row.SettingKey)state.settings.push({key:row.SettingKey,value:row.SettingValue||''});return {state,registry};}
   if(body.operation==='history'){
