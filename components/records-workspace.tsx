@@ -948,7 +948,7 @@ export default function RecordsWorkspace(p: Props) {
                             "badge " + stageColor(r.data.status || r.data.stage)
                           }
                         >
-                          {r.data.status || r.data.stage || "New"}
+                          {r.data.paymentPlanId && r.data.status === "Unpaid" ? "Pending" : r.data.paymentPlanId && r.data.status === "Paid" ? "Payment received" : r.data.status || r.data.stage || "New"}
                         </span>
                       )}
                     </td>

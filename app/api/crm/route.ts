@@ -52,6 +52,7 @@ import {
   startVoiceCall,
 } from "../../../lib/sarvam-call";
 import { sameLeadCompany } from "../../../lib/lead-identity";
+import { paymentPlanDetails, savePaymentPlan, recordPayment, collectionsReport } from "../../../lib/payment-service";
 export const dynamic = "force-dynamic";
 export async function GET(req?: Request) {
   try {
@@ -59,6 +60,11 @@ export async function GET(req?: Request) {
     const admin = hasPermission(c.permissions, "administration", "view");
     const params = req ? new URL(req.url).searchParams : new URLSearchParams();
     const mode = params.get("mode");
+    if (mode === "payment-plan") return Response.json(await paymentPlanDetails(c, params.get("opportunityId") || ""), { headers: { "Cache-Control": "no-store" } });
+    if (mode === "collections") {
+      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      return Response.json(await collectionsReport(c, params.get("from") || today.slice(0, 7) + "-01", params.get("to") || today), { headers: { "Cache-Control": "no-store" } });
+    }
     if (mode === "conversion-check") {
       const leadId = params.get("leadId") || "";
       if (!leadId) throw new APIError("Select a lead.");
@@ -437,6 +443,11 @@ export async function POST(req: Request) {
     const b = (await req.json()) as Record<string, unknown>;
     const kind = string(b.kind, "operation", true);
     const operation = string(b.operation, "action", true);
+    if (kind === "payment-plan" || kind === "payment-receipt") {
+      if (operation !== "edit") throw new APIError("Unknown payment action.");
+      const result = kind === "payment-plan" ? await savePaymentPlan(c, b) : await recordPayment(c, { ...b, operation: b.paymentAction });
+      return Response.json({ ...result, changes: await changedRecords(result.ids) });
+    }
     if (
       ![
         "create",
@@ -787,6 +798,8 @@ export async function POST(req: Request) {
       }
       const existing = await allRecords(existingWhere, linkedArgs);
       const old = existing.find((r) => r.id === id);
+      if (old?.module === "invoices" && old.data.paymentPlanId)
+        throw new APIError("Use the payment plan and payment receipt controls to change scheduled installments.");
       recordBefore = old
         ? {
             ...old,
@@ -1144,6 +1157,8 @@ export async function POST(req: Request) {
               "Record the acceptance date and person before accepting a proposal.",
             );
         }
+        if (module === "opportunities" && old?.data.paymentPlan && data.currency !== JSON.parse(old.data.paymentPlan).currency)
+          throw new APIError("The currency of a deal with a payment plan cannot change.");
         if (module === "invoices") {
           if (
             existing.some(

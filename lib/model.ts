@@ -336,7 +336,7 @@ export const modules: Record<
   invoices: {
     name: "Invoices",
     singular: "invoice",
-    description: "Manual invoice records with payment follow-ups.",
+    description: "Invoice records and scheduled payment follow-ups for won deals.",
     fields: [
       { key: "proposalId", label: "Accepted proposal", type: "proposal" },
       { key: "invoiceNumber", label: "Invoice number", required: true },

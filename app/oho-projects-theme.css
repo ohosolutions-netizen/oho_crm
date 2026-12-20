@@ -111,6 +111,20 @@ p { line-height: 1.5; }
 .analytics-table td:last-child { min-width: 260px; white-space: normal; }
 @media(max-width:700px) { .analytics-filters label, .analytics-filters label:first-child { flex: 1 1 100%; min-width: 0; } }
 
+.payment-plan-panel { display: flex; flex-direction: column; gap: 16px; }
+.payment-plan-panel>p { margin: 0; }
+.payment-installment-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.payment-installment { border: 1px solid var(--edge); border-radius: var(--r); background: var(--lowest); overflow: hidden; }
+.payment-installment>summary { cursor: pointer; padding: 16px; font-family: var(--font-mono); font-size: 13px; }
+.payment-receipts { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+.payment-receipts p, .payment-receipts small { font-size: 13px; color: var(--variant); }
+.payment-preview, .payment-reversal, .payment-receipt-history { padding: 16px; border: 1px solid var(--edge); border-radius: var(--r); background: var(--low); }
+.payment-preview p { font-family: var(--font-mono); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.payment-receipt-history article { padding: 12px 0; border-bottom: 1px solid var(--edge); }
+.payment-receipt-history article:last-child { border-bottom: 0; }
+.payment-metric { padding: 24px; display: flex; flex-direction: column; gap: 12px; }
+.payment-metric strong { font-family: var(--font-mono); font-size: 24px; }
+.payment-metric small { color: var(--variant); }
 /* Common controls. */
 .primary, .secondary, .danger-button { min-height: 42px; padding: 10px 20px; border-radius: var(--r-md); font-size: 13px; font-weight: 600; letter-spacing: .01em; box-shadow: var(--blend); transition: transform 180ms var(--ease),box-shadow 180ms var(--ease),background 140ms ease-out; }
 .primary { background: var(--primary); color: var(--on-primary); }

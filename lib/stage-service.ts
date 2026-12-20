@@ -745,7 +745,7 @@ export async function visibleHistory(
             ...((d.before?.companyId || "") !== (d.after?.companyId || "")
               ? [{ field: "Company", from: d.before?.companyName || "Not set", to: d.after?.companyName || "Not set" }]
               : []),
-            ...changedDataKeys
+            ...changedDataKeys.filter(key => !d.paymentEvent || !["paymentPlan", "paymentReceipts", "paymentPlanId", "paymentOpportunityId", "paymentMonth", "paymentMutationId"].includes(key))
               .filter((key) => beforeData[key] !== afterData[key])
               .map((key) => ({
                 field: fieldLabels.get(key) || key,
@@ -798,7 +798,7 @@ export async function visibleHistory(
         data: generic
           ? {
               stageNote:
-                a.action === "create"
+                d.paymentEvent ? d.reason : a.action === "create"
                   ? "Record created"
                   : a.action === "delete"
                     ? "Record deleted"

@@ -78,6 +78,8 @@ import OverviewDashboard, {
 import UserHome from "../components/user-home";
 import AdminDashboard from "../components/admin-dashboard";
 import UserAnalytics from "../components/user-analytics";
+import PaymentPlanPanel, { PaymentReceiptControls } from "../components/payment-plan-panel";
+import CollectionsDashboard from "../components/collections-dashboard";
 import RecordLookup from "../components/record-lookup";
 import RecordsWorkspace from "../components/records-workspace";
 
@@ -811,6 +813,8 @@ export default function CRM() {
         "convert",
         "note",
         "voice-call",
+        "payment-plan",
+        "payment-receipt",
       ].includes(String(payload.kind))
     ) {
       const changes = body.changes,
@@ -1138,6 +1142,7 @@ export default function CRM() {
           </nav>
         </div>
         <div className="sidebar-bottom">
+          {can("invoices", "view") && <button className={view === "collections" ? "active" : ""} onClick={() => navigate("collections")}><Receipt size={18} />Collections</button>}
           {can("adminDashboard", "view") && (
             <button className={view === "analytics" ? "active" : ""} onClick={() => navigate("analytics")}>
               <ChartNoAxesCombined size={18} />Analytics
@@ -1200,6 +1205,7 @@ export default function CRM() {
                     dashboard: "Overview",
                     "admin-dashboard": "Admin dashboard",
                     analytics: "Analytics",
+                    collections: "Collections",
                     home: "Home",
                     followups: "Follow-ups",
                     settings: "Administration",
@@ -1255,6 +1261,7 @@ export default function CRM() {
                       {
                         followups: "Keep the conversation moving",
                         analytics: "Analytics",
+                        collections: "Collections",
                         settings: "Administration",
                       } as Record<string, string>
                     )[view]}
@@ -1268,6 +1275,7 @@ export default function CRM() {
                       "admin-dashboard":
                         "Monitor team activity for any selected date.",
                       analytics: "Review user conversion progress and daily CRM updates.",
+                      collections: "Track payment follow-ups and collected revenue separately from your sales pipeline.",
                       home: "Your tasks and newly assigned records, ready to work.",
                       followups:
                         "Your due dates and next actions, together in one place.",
@@ -1331,6 +1339,7 @@ export default function CRM() {
             />
           )}
           {view === "analytics" && can("adminDashboard", "view") && <UserAnalytics version={version} users={state.users} />}
+          {view === "collections" && can("invoices", "view") && <CollectionsDashboard version={version} open={openRecord} />}
           {view === "admin-dashboard" &&
             can("adminDashboard", "view") && (
               <AdminDashboard
@@ -2190,12 +2199,14 @@ function Detail({
             <RecordActions
               edit={
                 can(r.module, "edit") &&
+                !r.data.paymentPlanId &&
                 !(r.module === "enquiries" && r.data.status === "Converted")
                   ? edit
                   : undefined
               }
               remove={
                 can(r.module, "delete") &&
+                !r.data.paymentPlanId &&
                 !(r.module === "enquiries" && r.data.status === "Converted")
                   ? remove
                   : undefined
@@ -2278,7 +2289,7 @@ function Detail({
           aria-label="Record sections"
         >
           {(r.module === "opportunities"
-            ? ["Tasks", "Proposals", "Timeline", "History", "Related"]
+            ? ["Tasks", "Proposals", ...((r.data.stage === "Accepted" || r.data.paymentPlan) && can("invoices", "view") ? ["Payments"] : []), "Timeline", "History", "Related"]
             : ["Tasks", "Timeline", "History", "Related"]
           ).map((t) => (
             <button
@@ -2301,6 +2312,8 @@ function Detail({
           aria-labelledby={"record-tab-" + detailTab}
           className="detail-tab-panel"
         >
+          {detailTab === "Payments" && <PaymentPlanPanel opportunity={r} save={save} can={can} />}
+          {detailTab === "Tasks" && r.module === "invoices" && r.data.paymentPlanId && <section className="detail-section"><h3>Scheduled payment</h3><PaymentReceiptControls key={r.id + r.updatedAt} invoice={r} save={save} can={can} /></section>}
           {detailTab === "Proposals" && (
             <ProposalVersions
               record={r}
