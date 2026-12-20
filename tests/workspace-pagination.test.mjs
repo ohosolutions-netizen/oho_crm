@@ -56,5 +56,16 @@ db.prepare('UPDATE records SET owner_id=? WHERE id=?').run('peer','deal');
 assert.equal((await userAnalyticsSQL(adminContext,'2026-10-01','2026-10-31','owner')).funnel.at(-1).count,1);
 db.prepare('UPDATE records SET owner_id=? WHERE id=?').run('owner','deal');
 console.log('User analytics owner cohorts, actor counts, IST boundaries and authorization passed');
+insertAudit.run('analytics-inactive','inactive','note','record:lead-001','{}','2026-10-08T12:00:00Z');
+const allAnalytics=await userAnalyticsSQL(adminContext,'2026-10-08','2026-10-09','all');
+assert.equal(allAnalytics.activity.reduce((sum,row)=>sum+row.count,0),10);
+const allFunnel=await userAnalyticsSQL(adminContext,'2026-10-01','2026-10-31','all');
+assert.equal(allFunnel.funnel[0].count,123); // Excludes inactive and unassigned owners.
+assert.equal(allFunnel.funnel.at(-1).count,1);
+const scopedAll=await userAnalyticsSQL(c,'2026-10-08','2026-10-09','all');
+assert.equal(scopedAll.activity.reduce((sum,row)=>sum+row.count,0),9); // No peer activity.
+assert.equal((await userAnalyticsSQL(c,'2026-10-01','2026-10-31','all')).funnel[0].count,121);
+await assert.rejects(userAnalyticsSQL(noAccess,'2026-10-01','2026-10-31','all'),e=>e.status===403);
+console.log('All-active-user analytics excludes inactive users and respects hierarchy');
 
 add('legacy-lost','opportunities','owner',{stage:'Closed lost',enquiryId:'lead-002'});const legacy=await conversionSQL(c,'2026-10-01','2026-10-31');assert.equal(legacy[4].count,2);assert.equal(legacy[5].count,2);assert.ok(legacy.every((r,i)=>i===0||r.count<=legacy[i-1].count));

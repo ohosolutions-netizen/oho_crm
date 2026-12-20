@@ -55,11 +55,12 @@ export default function UserAnalytics({ users, version }: { users: Member[]; ver
     if (!days.has(date)) days.set(date, { total: 0, leads: 0, deals: 0, other: 0, actions: new Map() });
   }
   const total = [...days.values()].reduce((sum, day) => sum + day.total, 0);
-  const name = activeUsers.find(user => user.id === data?.userId)?.name || "Selected user";
+  const name = data?.userId === "all" ? "All active users" : activeUsers.find(user => user.id === data?.userId)?.name || "Selected user";
   return <section className="user-analytics" aria-busy={busy}>
     <form className="card analytics-filters" onSubmit={apply}>
       <label><span>Active user</span><Select searchable required value={userId} onChange={event => setUserId(event.target.value)}>
         <option value="">Select an active user</option>
+        <option value="all">All active users</option>
         {activeUsers.map(user => <option key={user.id} value={user.id}>{user.name}</option>)}
       </Select></label>
       <label><span>From</span><input type="date" required value={from} max={to || today} onClick={event => event.currentTarget.showPicker?.()} onChange={event => setFrom(event.target.value)} /></label>
@@ -67,7 +68,7 @@ export default function UserAnalytics({ users, version }: { users: Member[]; ver
       <button className="primary" disabled={busy || !userId || !from || !to || from > to}>{busy ? "Loading…" : "Apply"}</button>
     </form>
     {error && <div className="error-banner" role="alert">{error}<button onClick={() => setRefresh(value => value + 1)}>Retry</button></div>}
-    {!applied && <div className="card analytics-empty">Select an active user and date range to view their conversion and activity reports.</div>}
+    {!applied && <div className="card analytics-empty">Select a user or All active users and a date range to view conversion and activity reports.</div>}
     {busy && <p role="status" className="subtle">Loading user analytics…</p>}
     {data && <>
       <section className="card conversion-card">
