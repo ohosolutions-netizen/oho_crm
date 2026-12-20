@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import "./oho-projects-theme.css";
+import SailingWallpaper from "../components/sailing-wallpaper";
 
 export const metadata: Metadata = {
   title: "OHO CRM | OHO Solutions",
@@ -18,7 +19,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="antialiased">{children}</body>
+      <body className="antialiased"><SailingWallpaper />{children}</body>
     </html>
   );
 }
