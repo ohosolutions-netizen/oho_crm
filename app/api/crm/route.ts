@@ -24,7 +24,7 @@ import {
   errorResponse,
   checkOrigin,
 } from "../../../lib/server";
-import { summarizeRecord } from "../../../lib/record-summary";
+import { summarizeRecord, globalSearchResult } from "../../../lib/record-summary";
 import {
   modules,
   normalizeData,
@@ -117,6 +117,13 @@ export async function GET(req?: Request) {
         { headers: { "Cache-Control": "no-store" } },
       );
     if (mode === "page" || mode === "lookup") {
+      const globalSearch = mode === "page" && !!params.get("search")?.trim();
+      if (globalSearch) {
+        params.set("globalSearch", "1");
+        params.set("owner", "all");
+        params.set("filter", "All");
+        params.delete("criteria");
+      }
       if (mode === "lookup") {
         params.set("pageSize", "30");
         params.set("page", "0");
@@ -124,6 +131,13 @@ export async function GET(req?: Request) {
         params.delete("criteria");
       }
       const page = await recordPage(c, params);
+      if (globalSearch) {
+        page.records = page.records.map(record => globalSearchResult(
+          record, canSee(c, record),
+          c.members.find(member => member.id === record.ownerId)?.name || "Team member",
+          record.data.companyName || page.relatedRecords.find(company => company.id === record.companyId)?.title || "",
+        ));
+      }
       const globalCompanyLookup =
         mode === "lookup" &&
         params.get("module") === "companies" &&

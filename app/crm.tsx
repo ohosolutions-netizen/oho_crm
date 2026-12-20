@@ -1373,7 +1373,10 @@ export default function CRM() {
               board={board}
               setBoard={setBoard}
               query={query}
-              setQuery={setQuery}
+              setQuery={(value) => {
+                setQuery(value);
+                if (value.trim()) setBoard(false);
+              }}
               filter={filter}
               setFilter={setFilter}
               ownerFilter={ownerFilter}
@@ -1384,7 +1387,9 @@ export default function CRM() {
               can={can}
               add={add}
               select={(r) =>
-                r.module === "activities" ? openTask(r) : openRecord(r)
+                r.data.__restricted === "1"
+                  ? setNotice("Details are available only for your records and your subordinates' records.")
+                  : r.module === "activities" ? openTask(r) : openRecord(r)
               }
               today={today}
               planFollowUp={planFollowUp}

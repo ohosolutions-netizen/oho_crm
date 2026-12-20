@@ -203,7 +203,7 @@ export default function RecordsWorkspace(p: Props) {
     isIntegrationError = key === "integrationErrors",
     detailsDisabled = key === "proposals",
     pipeline = isLead || key === "opportunities",
-    bulkEnabled = pipeline && p.can(key, "edit") && !p.board,
+    bulkEnabled = pipeline && p.can(key, "edit") && !p.board && !p.query.trim(),
     columns = isLead
       ? p.leadCriteria.view === "Archived / Converted"
         ? ["Converted"]
@@ -256,6 +256,17 @@ export default function RecordsWorkspace(p: Props) {
           : [24, 18, 16, 26, 13, 3];
   return (
     <>
+      <div className="search-input global-record-search">
+        <Search size={18} />
+        <input
+          value={p.query}
+          onChange={(event) => p.setQuery(event.target.value)}
+          placeholder="Global search"
+          aria-label="Global search"
+        />
+        {p.query && <button className="icon-button" aria-label="Clear global search" onClick={() => p.setQuery("")}><X size={16} /></button>}
+      </div>
+      {p.query.trim() && <p className="global-search-hint">Searching all {m.name.toLowerCase()} across owners. Details require access to the record.</p>}
       {pipeline && (
         <div className="journey-strip">
           <span className="journey-label">
@@ -576,24 +587,6 @@ export default function RecordsWorkspace(p: Props) {
         className={pipeline && p.board ? "board-section" : "card"}
       >
         <div className="toolbar">
-          <div className="search-input">
-            <Search size={17} />
-            <input
-              value={p.query}
-              onChange={(e) => p.setQuery(e.target.value)}
-              placeholder={`Search ${m.name.toLowerCase()}…`}
-              aria-label={`Search ${m.name}`}
-            />
-            {p.query && (
-              <button
-                onClick={() => p.setQuery("")}
-                className="icon-button"
-                aria-label="Clear search"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
           <div className="toolbar-right">
             {!isLead && (
               <Select
@@ -921,6 +914,7 @@ export default function RecordsWorkspace(p: Props) {
                         </span>
                         <span>
                           <strong title={r.title}>{r.title}</strong>
+                          {r.data.__restricted === "1" && <small className="restricted-search-label">Details restricted</small>}
                           <small>
                             {isIntegrationError
                               ? [r.data.integration, r.data.operation]
@@ -962,7 +956,7 @@ export default function RecordsWorkspace(p: Props) {
                       key,
                     ) && (
                       <td className="amount">
-                        {money(r.data.amount, r.data.currency)}
+                        {r.data.__restricted === "1" ? "—" : money(r.data.amount, r.data.currency)}
                       </td>
                     )}
                     {key === "contacts" && <td>{r.data.phone || "—"}</td>}
@@ -973,7 +967,7 @@ export default function RecordsWorkspace(p: Props) {
                         <FollowUpCell
                           record={r}
                           today={p.today}
-                          canEdit={p.can(key, "edit")}
+                          canEdit={r.data.__restricted !== "1" && p.can(key, "edit")}
                           plan={() => p.planFollowUp(r)}
                         />
                       )}
@@ -981,10 +975,10 @@ export default function RecordsWorkspace(p: Props) {
                     <td>
                       <span className="owner-cell">
                         <span className="avatar tiny">
-                          {initials(p.owner(r.ownerId))}
+                          {initials(r.data.__ownerName || p.owner(r.ownerId))}
                         </span>
                         <span className="owner-name" title={p.owner(r.ownerId)}>
-                          {p.owner(r.ownerId)}
+                          {r.data.__ownerName || p.owner(r.ownerId)}
                         </span>
                       </span>
                     </td>

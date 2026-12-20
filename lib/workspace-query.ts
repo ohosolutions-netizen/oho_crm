@@ -52,6 +52,7 @@ const unassignedOwnerSQL = (alias = "r") =>
 
 export function buildRecordQuery(c: Context, p: URLSearchParams) {
   const module = p.get("module") || "",
+    globalSearch = p.get("mode") === "page" && p.get("globalSearch") === "1" && !!p.get("search")?.trim(),
     followups = module === "followups",
     ownerFilter = p.get("owner") || "",
     globalCompanies =
@@ -62,7 +63,7 @@ export function buildRecordQuery(c: Context, p: URLSearchParams) {
     throw new APIError("Select a valid module.");
   if (!followups && !hasPermission(c.permissions, module, "view"))
     throw new APIError("Your profile does not allow this action.", 403);
-  const scope = globalCompanies
+  const scope = globalCompanies || globalSearch
       ? { where: "1=1", args: [] as unknown[] }
       : visibility(c, "r", ownerFilter === "unassigned"),
     args = [...scope.args],
@@ -113,7 +114,7 @@ export function buildRecordQuery(c: Context, p: URLSearchParams) {
     conditions.push(`(${stageSQL()}=? OR ${j("status")}=?)`);
     args.push(filter, filter);
   }
-  const companyScope = visibility(c, "co");
+  const companyScope = globalSearch ? { where: "1=1", args: [] as unknown[] } : visibility(c, "co");
   const company = `COALESCE((SELECT co.title FROM records co WHERE co.id=r.company_id AND ${companyScope.where}),${j("companyName")},'')`;
   if (module === "enquiries" && p.get("criteria")) {
     let raw: Partial<LeadCriteria>;
