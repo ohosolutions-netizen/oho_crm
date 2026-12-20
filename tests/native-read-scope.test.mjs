@@ -34,6 +34,7 @@ test('page and history readers issue scoped queries and preserve notes and multi
   globalThis.__nativeReadFixture = {
     first: async () => null,
     rows: async (table, where) => {
+      assert.ok(!where.includes('1=1'), 'ZCQL does not accept constant SQL predicates');
       calls.push({ table, where });
       if (table === 'Leads') return [row({ record, audits: [audit('embedded1'), audit('embedded2')] })];
       if (table === 'Settings' && where.includes('zoho-note:')) return [row({ key: 'zoho-note:lead:1', value: '{"content":"retained"}' })];
@@ -47,6 +48,15 @@ test('page and history readers issue scoped queries and preserve notes and multi
     assert.equal(calls.find(call => call.table === 'Leads').where, "(OwnerAppId='me') AND IsDeleted=false");
     assert.equal(calls.find(call => call.table === 'Enquiries').where, "LeadAppId IN ('lead') AND IsDeleted=false");
     assert.ok(!calls.some(call => call.table === 'AuditLog'));
+    calls.length = 0;
+    const global = await store.nativePageWorkingState('enquiries', empty(), '1=1');
+    assert.equal(global.state.records[0].id, 'lead');
+    assert.equal(calls.find(call => call.table === 'Leads').where, 'IsDeleted=false');
+    calls.length = 0;
+    await store.nativePageWorkingState('enquiries', empty(), '1=1', '8856');
+    const numericWhere=calls.find(call => call.table === 'Leads').where;
+    assert.ok(numericWhere.includes("DataJson LIKE '*8856*'"));
+    assert.ok(numericWhere.includes("DataJson LIKE '*bodyRef*'"));
     calls.length = 0;
     const home = await store.nativeHomeWorkingState(empty(), 'me', ['enquiries']);
     assert.equal(home.state.records[0].id, 'lead');

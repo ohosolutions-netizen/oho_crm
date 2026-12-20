@@ -13,7 +13,7 @@ const confirmedAudits=new Set();
 async function repairAudit(audit){if(!audit||confirmedAudits.has(audit.id))return;const existing=await rows('AuditLog','AppId='+quote(audit.id));if(!existing.length)await writeAudit(audit);confirmedAudits.add(audit.id);}
 async function writeAudit(audit){const state=empty();state.audit=[audit];const row=project(state).AuditLog[0];row.DataJson=await stored(audit);await insert('AuditLog',[row]);confirmedAudits.add(audit.id);if(confirmedAudits.size>50000)confirmedAudits.clear();}
 export async function metadata(){const [commit,marker,sessions]=await Promise.all([first('BackendCommits',"AppId LIKE '*:config:*'",'ORDER BY Revision DESC'),first('Settings',"SettingKey='native_configuration_revision' AND IsDeleted=false"),rows('Settings',"SettingKey LIKE 'session:*' AND IsDeleted=false")]);if(commit&&String(marker?.SettingValue)!==String(commit.Revision))throw fail('User configuration requires the transaction path.',428);const state=empty();const batches=await Promise.all(['Roles','Profiles','Users'].map(table=>rows(table,'IsDeleted=false')));for(let i=0;i<3;i++){const key=['roles','profiles','users'][i];for(const row of batches[i]){const value=await payload(row);if(!value)throw fail('User configuration requires reconciliation.',503);state[key].push(value);}}for(const row of sessions)if(row.SettingKey)state.settings.push({key:row.SettingKey,value:row.SettingValue||''});return state;}
-export async function nativePageWorkingState(module,state,ownerWhere){
+export async function nativePageWorkingState(module,state,ownerWhere,search=''){
   const table=nativeTables[module];if(!table)return null;
   const registry=new Map();
   const add=async(row,sourceTable)=>{
@@ -24,7 +24,17 @@ export async function nativePageWorkingState(module,state,ownerWhere){
     const prior=registry.get(record.id);
     if(!prior||prior.record.updated_at<=record.updated_at)registry.set(record.id,{row,record,frame,table:sourceTable});
   };
-  await Promise.all((await rows(table,'('+ownerWhere+') AND IsDeleted=false')).map(row=>add(row,table)));
+  // ZCQL rejects SQL constant predicates such as 1=1. An unrestricted
+  // owner search still filters deleted rows using a real column predicate.
+  let where=ownerWhere==='1=1'?'IsDeleted=false':'('+ownerWhere+') AND IsDeleted=false';
+  // Numeric ID/phone searches are literal within JSON too. Keep chunked rows
+  // as candidates and let recordPage apply the exact canonical predicate.
+  if(ownerWhere==='1=1'&&/^\d+$/.test(search)){
+    const companies=await rows('Companies','Name LIKE '+quote('*'+search+'*')+' AND IsDeleted=false');
+    const companyMatch=module!=='companies'&&companies.length&&companies.length<=100?' OR CompanyAppId IN ('+companies.map(row=>quote(row.AppId)).join(',')+')':'';
+    if(companies.length<=100)where+=' AND (DataJson LIKE '+quote('*'+search+'*')+' OR DataJson LIKE '+quote('*bodyRef*')+companyMatch+')';
+  }
+  await Promise.all((await rows(table,where)).map(row=>add(row,table)));
   const leadIds=module==='enquiries'?[...registry.keys()]:[];
   // Counters only need enquiries attached to the selected owner's leads.
   for(let i=0;i<leadIds.length;i+=100)

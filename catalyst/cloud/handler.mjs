@@ -40,7 +40,7 @@ export default async function handler(req,res){
         const state=await metadata();c.db=memory(state);c.direct=true;c.nativeRegistry=new Map();
         const user=await context();
         const ownerWhere=page&&url.searchParams.get('search')?.trim()?'1=1':pageOwnerWhere(url.searchParams,user.me.id,user.members.filter(member=>visibleOwner(user.me,member,user.roles)).map(member=>member.id),quote);
-        working=home?await nativeHomeWorkingState(state,user.me.id,['enquiries','opportunities','activities','invoices','projects'].filter(module=>hasPermission(user.permissions,module,'view'))):await nativePageWorkingState(url.searchParams.get('module'),state,ownerWhere);
+        working=home?await nativeHomeWorkingState(state,user.me.id,['enquiries','opportunities','activities','invoices','projects'].filter(module=>hasPermission(user.permissions,module,'view'))):await nativePageWorkingState(url.searchParams.get('module'),state,ownerWhere,url.searchParams.get('search')||'');
         c.db.close();c.db=undefined;c.direct=false;
       }catch(e){if(e.status!==428)throw e;}
       else if(simple)try{working=await nativeWorkingState(webhook?{id:url.searchParams.get('leadId'),module:'enquiries',operation:'edit'}:input||{id:history||url.searchParams.get('id'),module:url.searchParams.get('recordModule'),operation:bootstrap?'bootstrap':history?'history':'read'},bootstrap||path.endsWith('/api/identity'));}catch(e){if(e.status!==428)throw e;}
