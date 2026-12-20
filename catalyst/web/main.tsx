@@ -2,6 +2,7 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import CRM from '../../app/crm';
 import '../../app/globals.css';
+import '../../app/oho-projects-theme.css';
 const nativeFetch=window.fetch.bind(window);
 window.fetch=((input:RequestInfo|URL,options?:RequestInit)=>{
   const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.href);
