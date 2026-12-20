@@ -2,6 +2,7 @@ import {
   recordPage,
   dashboardSQL,
   adminActivitySQL,
+  userAnalyticsSQL,
   homeSQL,
   timingSQL,
 } from "../../../lib/workspace-query";
@@ -178,6 +179,13 @@ export async function GET(req?: Request) {
         ),
         { headers: { "Cache-Control": "no-store" } },
       );
+    }
+    if (mode === "analytics") {
+      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      return Response.json(await userAnalyticsSQL(c,
+        params.get("from") || today.slice(0, 7) + "-01",
+        params.get("to") || today,
+        params.get("userId") || ""), { headers: { "Cache-Control": "no-store" } });
     }
     if (mode === "admin-dashboard") {
       const today = new Intl.DateTimeFormat("en-CA", {

@@ -6,6 +6,7 @@ import { useEffect, useState, useRef, useMemo, type FormEvent } from "react";
 
 import {
   LayoutDashboard,
+  ChartNoAxesCombined,
   House,
   Building2,
   Users,
@@ -76,6 +77,7 @@ import OverviewDashboard, {
 } from "../components/overview-dashboard";
 import UserHome from "../components/user-home";
 import AdminDashboard from "../components/admin-dashboard";
+import UserAnalytics from "../components/user-analytics";
 import RecordLookup from "../components/record-lookup";
 import RecordsWorkspace from "../components/records-workspace";
 
@@ -1137,6 +1139,11 @@ export default function CRM() {
         </div>
         <div className="sidebar-bottom">
           {can("adminDashboard", "view") && (
+            <button className={view === "analytics" ? "active" : ""} onClick={() => navigate("analytics")}>
+              <ChartNoAxesCombined size={18} />Analytics
+            </button>
+          )}
+          {can("adminDashboard", "view") && (
             <button
               className={view === "admin-dashboard" ? "active" : ""}
               onClick={() => navigate("admin-dashboard")}
@@ -1192,6 +1199,7 @@ export default function CRM() {
                   {
                     dashboard: "Overview",
                     "admin-dashboard": "Admin dashboard",
+                    analytics: "Analytics",
                     home: "Home",
                     followups: "Follow-ups",
                     settings: "Administration",
@@ -1246,6 +1254,7 @@ export default function CRM() {
                     (
                       {
                         followups: "Keep the conversation moving",
+                        analytics: "Analytics",
                         settings: "Administration",
                       } as Record<string, string>
                     )[view]}
@@ -1258,6 +1267,7 @@ export default function CRM() {
                         "Every relationship, every opportunity, every next step.",
                       "admin-dashboard":
                         "Monitor team activity for any selected date.",
+                      analytics: "Review user conversion progress and daily CRM updates.",
                       home: "Your tasks and newly assigned records, ready to work.",
                       followups:
                         "Your due dates and next actions, together in one place.",
@@ -1320,6 +1330,7 @@ export default function CRM() {
               }
             />
           )}
+          {view === "analytics" && can("adminDashboard", "view") && <UserAnalytics version={version} users={state.users} />}
           {view === "admin-dashboard" &&
             can("adminDashboard", "view") && (
               <AdminDashboard

@@ -430,7 +430,7 @@ export async function adminActivitySQL(
     exportHistory,
   };
 }
-export async function conversionSQL(c: Context, from: string, to: string) {
+export async function conversionSQL(c: Context, from: string, to: string, ownerId = "") {
   const dates = range(from, to),
     scope = visibility(c);
   const stage = stageSQL();
@@ -493,10 +493,10 @@ export async function conversionSQL(c: Context, from: string, to: string) {
         : "1 AS n0",
     )
     .join(",");
-  const sql = `SELECT * FROM (WITH visible AS (SELECT id,module,data,created_at FROM records r WHERE ${scope.where}), cohort AS (SELECT * FROM visible WHERE module='enquiries' AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)), opportunity_flags AS (SELECT o.id,json_extract(o.data,'$.enquiryId') AS lead_id,${flags} FROM visible o WHERE o.module='opportunities'), progress AS (SELECT lead_id,COUNT(*) AS linked,${dealStages.map((_, i) => `MAX(n${i}) AS n${i}`).join(",")} FROM opportunity_flags GROUP BY lead_id) SELECT ${expressions.map((e, i) => `COALESCE(SUM(CASE WHEN ${e} THEN 1 ELSE 0 END),0) AS n${i}`).join(",")} FROM cohort r LEFT JOIN progress ON progress.lead_id=r.id LEFT JOIN opportunity_flags converted ON converted.id=json_extract(r.data,'$.convertedOpportunityId'))`;
+  const sql = `SELECT * FROM (WITH visible AS (SELECT id,module,owner_id,data,created_at FROM records r WHERE ${scope.where}), cohort AS (SELECT * FROM visible WHERE module='enquiries' ${ownerId ? "AND owner_id=?" : ""} AND julianday(created_at) BETWEEN julianday(?) AND julianday(?)), opportunity_flags AS (SELECT o.id,json_extract(o.data,'$.enquiryId') AS lead_id,${flags} FROM visible o WHERE o.module='opportunities'), progress AS (SELECT lead_id,COUNT(*) AS linked,${dealStages.map((_, i) => `MAX(n${i}) AS n${i}`).join(",")} FROM opportunity_flags GROUP BY lead_id) SELECT ${expressions.map((e, i) => `COALESCE(SUM(CASE WHEN ${e} THEN 1 ELSE 0 END),0) AS n${i}`).join(",")} FROM cohort r LEFT JOIN progress ON progress.lead_id=r.id LEFT JOIN opportunity_flags converted ON converted.id=json_extract(r.data,'$.convertedOpportunityId'))`;
 
   const row = (
-      await rows<Record<string, number>>(sql, ...scope.args, ...dates)
+      await rows<Record<string, number>>(sql, ...scope.args, ...(ownerId ? [ownerId] : []), ...dates)
     )[0],
     labels = [
       ...leadSteps.map((s) => s.label),
@@ -507,6 +507,31 @@ export async function conversionSQL(c: Context, from: string, to: string) {
     count: row["n" + i],
     percent: row.n0 ? Math.round((row["n" + i] / row.n0) * 100) : 0,
   }));
+}
+export async function userAnalyticsSQL(c: Context, from: string, to: string, userId: string) {
+  if (!hasPermission(c.permissions, "adminDashboard", "view"))
+    throw new APIError("Your profile does not allow this action.", 403);
+  const dates = range(from, to);
+  if ((Date.parse(dates[1]) - Date.parse(dates[0])) / 86400000 > 366)
+    throw new APIError("Choose a date range of up to one year.");
+  const user = c.members.find(member => member.id === userId && member.active);
+  if (!user) throw new APIError("Select an active CRM user.");
+  if (!visibleOwner(c.me, user, c.roles))
+    throw new APIError("You do not have access to this user's analytics.", 403);
+  const activity = await rows<{
+    date: string; module: string; action: string; count: number; records: number;
+  }>(
+    `SELECT date(a.created_at,'+5 hours','+30 minutes') AS date,
+       COALESCE(r.module,json_extract(a.details,'$.before.module'),json_extract(a.details,'$.module')) AS module,
+       a.action,COUNT(*) AS count,COUNT(DISTINCT REPLACE(a.target,'lead:','record:')) AS records
+     FROM audit a LEFT JOIN records r ON a.target IN ('record:'||r.id,'lead:'||r.id)
+     WHERE a.actor_id=? AND julianday(a.created_at) BETWEEN julianday(?) AND julianday(?)
+       AND (a.target LIKE 'record:%' OR a.target LIKE 'lead:%')
+       AND a.action IN ('edit','transition','convert','followup','note','activity','enquiry','delete')
+     GROUP BY date,module,a.action ORDER BY date DESC,module,a.action`,
+    userId, ...dates,
+  );
+  return { from, to, userId, funnel: await conversionSQL(c, from, to, userId), activity };
 }
 export async function timingSQL(c: Context, from: string, to: string) {
   const dates = range(from, to),

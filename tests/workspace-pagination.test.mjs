@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';import {DatabaseSync} from 'node:sqlite';import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';import {resolve} from 'node:path';import {mkdir} from 'node:fs/promises';
 await mkdir('.sites-runtime',{recursive:true});await build({entryPoints:['tests/support/workspace-entry.mjs'],outfile:'.sites-runtime/workspace-query-tests.bundle.mjs',bundle:true,platform:'node',format:'esm',plugins:[{name:'memory-test',setup(b){b.onResolve({filter:/^\.\/server$/},()=>({path:resolve('tests/support/workspace-server.mjs')}));}}]});
-const {install,recordPage,dashboardSQL,adminActivitySQL,conversionSQL,timingSQL,fullPermissions,followUpDate,dueSQL}=await import('../.sites-runtime/workspace-query-tests.bundle.mjs');
+const {install,recordPage,dashboardSQL,adminActivitySQL,userAnalyticsSQL,conversionSQL,timingSQL,fullPermissions,followUpDate,dueSQL}=await import('../.sites-runtime/workspace-query-tests.bundle.mjs');
 
 const db=new DatabaseSync(':memory:');db.exec(await readFile('drizzle/0000_damp_adam_warlock.sql','utf8'));db.exec('PRAGMA foreign_keys=OFF');install(db);
 const roles=[{id:'admin',name:'Admin',parentId:null,sharePeers:0},{id:'executive',name:'Executive',parentId:'admin',sharePeers:0}],members=[{id:'owner',roleId:'executive',profileId:'standard',active:1},{id:'peer',roleId:'executive',profileId:'standard',active:1},{id:'inactive',roleId:'executive',profileId:'standard',active:0},{id:'admin',roleId:'admin',profileId:'administrator',active:1}],c={me:members[0],members,roles,permissions:fullPermissions()};
@@ -34,5 +34,27 @@ const adminActivity=await adminActivitySQL(c,'2026-10-08');assert.equal(adminAct
 add('company-a','companies','owner',{status:'Prospect'});db.prepare("UPDATE records SET company_id=?,data=json_set(data,'$.companyName','') WHERE id=?").run('company-a','lead-120');const companyFilter=new URLSearchParams({module:'enquiries',criteria:JSON.stringify({company:'company-a',view:'All Leads'})});assert.equal((await recordPage(c,companyFilter)).total,1);companyFilter.set('search','company-a');assert.equal((await recordPage(c,companyFilter)).total,1);
 add('company-global','companies','peer',{status:'Prospect'});const globalCompanyLookup=new URLSearchParams({mode:'lookup',module:'companies',globalCompanies:'1',search:'company-global'});assert.equal((await recordPage(c,globalCompanyLookup)).total,1);const scopedCompanyLookup=new URLSearchParams({mode:'lookup',module:'companies',search:'company-global'});assert.equal((await recordPage(c,scopedCompanyLookup)).total,0);
 console.log('SQL paging, search, permissions, admin activity, full-dataset totals, funnel, timing and follow-up parity passed');
+
+// Analytics counts actions by actor, while conversion cohorts use current owner.
+insertAudit.run('analytics-midnight','owner','note','record:lead-001','{}','2026-10-08T18:30:00Z');
+insertAudit.run('analytics-before-midnight','owner','note','record:lead-001','{}','2026-10-08T18:29:59Z');
+const analytics=await userAnalyticsSQL(adminContext,'2026-10-08','2026-10-09','owner');
+assert.equal(analytics.activity.filter(row=>row.date==='2026-10-08').reduce((sum,row)=>sum+row.count,0),8);
+assert.equal(analytics.activity.filter(row=>row.date==='2026-10-09').reduce((sum,row)=>sum+row.count,0),1);
+assert.equal(analytics.activity.find(row=>row.date==='2026-10-08'&&row.module==='enquiries'&&row.action==='edit').count,2);
+assert.equal(analytics.funnel[0].count,0); // No leads created in this two-day window.
+const ownerFunnel=await userAnalyticsSQL(adminContext,'2026-10-01','2026-10-31','owner');
+assert.equal(ownerFunnel.funnel[0].count,121);
+assert.equal(ownerFunnel.funnel.at(-1).count,1);
+await assert.rejects(userAnalyticsSQL(noAccess,'2026-10-01','2026-10-31','owner'),e=>e.status===403);
+await assert.rejects(userAnalyticsSQL(c,'2026-10-01','2026-10-31','peer'),e=>e.status===403);
+await assert.rejects(userAnalyticsSQL(adminContext,'2026-10-01','2026-10-31','inactive'),e=>e.status===400);
+await assert.rejects(userAnalyticsSQL(adminContext,'2026-10-31','2026-10-01','owner'),e=>e.status===400);
+await assert.rejects(userAnalyticsSQL(adminContext,'2024-01-01','2026-10-01','owner'),e=>e.status===400);
+// A linked opportunity transferred to a different owner still counts for the lead's owner.
+db.prepare('UPDATE records SET owner_id=? WHERE id=?').run('peer','deal');
+assert.equal((await userAnalyticsSQL(adminContext,'2026-10-01','2026-10-31','owner')).funnel.at(-1).count,1);
+db.prepare('UPDATE records SET owner_id=? WHERE id=?').run('owner','deal');
+console.log('User analytics owner cohorts, actor counts, IST boundaries and authorization passed');
 
 add('legacy-lost','opportunities','owner',{stage:'Closed lost',enquiryId:'lead-002'});const legacy=await conversionSQL(c,'2026-10-01','2026-10-31');assert.equal(legacy[4].count,2);assert.equal(legacy[5].count,2);assert.ok(legacy.every((r,i)=>i===0||r.count<=legacy[i-1].count));
