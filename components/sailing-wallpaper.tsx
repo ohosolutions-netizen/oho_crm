@@ -6,9 +6,6 @@ export default function SailingWallpaper() {
     <div className="sailing-wallpaper" aria-hidden="true">
       <div className="sailing-wallpaper-scene" />
       <div className="sailing-wallpaper-shimmer" />
-      <div className="sailing-wallpaper-voyage">
-        <div className="sailing-wallpaper-boat" />
-      </div>
       <div className="sailing-wallpaper-veil" />
       <div className="sailing-wallpaper-particles">
         {Array.from({ length: 64 }, (_, index) => (
