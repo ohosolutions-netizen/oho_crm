@@ -190,11 +190,11 @@ export default function RecordsWorkspace(p: Props) {
     [p.module, p.query, p.filter, p.records.length, p.leadCriteria],
   );
   const total = p.pagination?.total ?? p.records.length,
-    pageCount = Math.max(1, Math.ceil(total / (p.pagination?.pageSize || 50))),
+    pageCount = Math.max(1, Math.ceil(total / (p.pagination?.pageSize || 10))),
     currentPage = p.pagination?.page ?? Math.min(page, pageCount - 1),
     pageRecords = p.pagination
       ? p.records
-      : p.records.slice(currentPage * 50, currentPage * 50 + 50);
+      : p.records.slice(currentPage * 10, currentPage * 10 + 10);
   const changePage = (next: number) =>
     p.pagination ? p.pagination.changePage(next) : setPage(next);
   const key = p.module,
@@ -949,6 +949,7 @@ export default function RecordsWorkspace(p: Props) {
                           }
                         >
                           {r.data.paymentPlanId && r.data.status === "Unpaid" ? "Pending" : r.data.paymentPlanId && r.data.status === "Paid" ? "Payment received" : r.data.status || r.data.stage || "New"}
+                          {r.data.__pendingToken && <small role="status"> · Saving…</small>}
                         </span>
                       )}
                     </td>

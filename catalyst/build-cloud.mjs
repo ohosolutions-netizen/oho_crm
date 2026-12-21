@@ -8,7 +8,7 @@ const columns=await readFile(new URL('./schema.json',import.meta.url),'utf8');
 await build({entryPoints:['catalyst/cloud/handler.mjs'],outfile:'catalyst/functions/ohocrm/handler.cjs',bundle:true,platform:'node',format:'cjs',target:'node22',external:['zcatalyst-sdk-node'],plugins:[{name:'catalyst-runtime',setup(b){
   b.onResolve({filter:/^cloudflare:workers$/},()=>({path:resolve('catalyst/cloud/runtime.mjs')}));
   b.onResolve({filter:/^next\/headers$/},()=>({path:resolve('catalyst/cloud/headers.mjs')}));
-  b.onResolve({filter:/^\.\/client\.mjs$/},args=>args.importer.endsWith('state.mjs')||args.importer.endsWith('projections.mjs')||args.importer.endsWith('native-store.mjs')?{path:resolve('catalyst/cloud/client.mjs')}:undefined);
+  b.onResolve({filter:/^\.\/client\.mjs$/},args=>['state.mjs','projections.mjs','native-store.mjs','dashboard-read.mjs'].some(name=>args.importer.endsWith(name))?{path:resolve('catalyst/cloud/client.mjs')}:undefined);
   b.onLoad({filter:/[\\/]state\.mjs$/},async args=>({contents:(await readFile(args.path,'utf8')).replace(/const sql=await readFile\([^;]+;/,`const sql=${JSON.stringify(schema)};`),loader:'js'}));
   b.onLoad({filter:/[\\/]projections\.mjs$/},async args=>({contents:(await readFile(args.path,'utf8')).replace(/const schema=JSON.parse\(await readFile\([^;]+;/,`const schema=${columns};`),loader:'js'}));
 }}]});

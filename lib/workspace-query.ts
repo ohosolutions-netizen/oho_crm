@@ -1,4 +1,4 @@
-import { rows, allRecords, canSee, APIError, type Context } from "./server";
+import { rows, allRecords, canSee, APIError, database, type Context } from "./server";
 import {
   modules,
   hasPermission,
@@ -218,7 +218,7 @@ export function buildRecordQuery(c: Context, p: URLSearchParams) {
     conditions.push(`(${stageSQL()}='Accepted' OR ${j("status")}='Accepted')`);
   }
   const page = Number(p.get("page") || 0),
-    size = Number(p.get("pageSize") || 50);
+    size = Number(p.get("pageSize") || 10);
   if (
     !Number.isInteger(page) ||
     page < 0 ||
@@ -240,15 +240,15 @@ export async function relatedCompanies(c: Context, records: CRMRecord[]) {
 export async function recordPage(c: Context, p: URLSearchParams) {
   const q = buildRecordQuery(c, p),
     from = " FROM records r WHERE " + q.where;
-  const total = (
+  const native = (database() as D1Database & {pageInfo?: () => {ids:string[];total:number;stageCounts:{stage:string;count:number}[];followupCounts?:{label:string;count:number}[]}}).pageInfo?.();
+  const total = native ? native.total : (
     await rows<{ n: number }>("SELECT COUNT(*) AS n" + from, ...q.args)
   )[0].n;
-  const recordRows = await rows<{ id: string }>(
+  const recordRows = native ? (native.ids.length ? await rows<{id:string}>("SELECT r.id" + from + " AND r.id IN (" + native.ids.map(()=>"?").join(",") + ") ORDER BY " + (q.followups ? dueSQL()+" ASC,r.id ASC" : "r.updated_at DESC,r.id ASC"), ...q.args, ...native.ids) : []) : await rows<{ id: string }>(
     "SELECT r.id" +
       from +
       " ORDER BY " +
-      (q.followups ? dueSQL() + " ASC," : "") +
-      "r.updated_at DESC,r.id ASC LIMIT ? OFFSET ?",
+      (q.followups ? dueSQL() + " ASC,r.id ASC" : "r.updated_at DESC,r.id ASC") + " LIMIT ? OFFSET ?",
     ...q.args,
     q.size,
     q.page * q.size,
@@ -279,14 +279,14 @@ export async function recordPage(c: Context, p: URLSearchParams) {
     }
   }
   const byId = new Map(records.map((r) => [r.id, r]));
-  const stageCounts = await rows<{ stage: string; count: number }>(
+  const stageCounts = native ? native.stageCounts : await rows<{ stage: string; count: number }>(
     `SELECT ${stageSQL()} AS stage,COUNT(*) AS count` +
       from +
       " GROUP BY stage",
     ...q.args,
   );
-  let followupCounts: { label: string; count: number }[] | undefined;
-  if (q.followups) {
+  let followupCounts: { label: string; count: number }[] | undefined = native?.followupCounts;
+  if (q.followups && !followupCounts) {
     const all = new URLSearchParams(p);
     all.set("filter", "All");
     const base = buildRecordQuery(c, all);
@@ -559,7 +559,9 @@ export async function timingSQL(c: Context, from: string, to: string) {
     }>(sql, ...scope.args, ...dates, ...previous, ...dates, ...previous),
   };
 }
-export async function dashboardSQL(c: Context, from: string, to: string) {
+export async function dashboardSQL(c: Context, from: string, to: string, section = "all") {
+  if (section === "conversion") return { funnel: await conversionSQL(c, from, to) };
+  if (section === "timing") return { timing: await timingSQL(c, from, to) };
   const scope = visibility(c),
     where = " FROM records r WHERE " + scope.where,
     due = dueSQL(),
@@ -631,8 +633,7 @@ export async function dashboardSQL(c: Context, from: string, to: string) {
     followupIds: dueIds.map((r) => r.id),
     records,
     relatedRecords: await relatedCompanies(c, records),
-    funnel: await conversionSQL(c, from, to),
-    timing: await timingSQL(c, from, to),
+    ...(section === "all" ? { funnel: await conversionSQL(c, from, to), timing: await timingSQL(c, from, to) } : {}),
   };
 }
 

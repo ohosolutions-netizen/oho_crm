@@ -1,0 +1,1 @@
+export function concurrencyLimit(limit=6){let active=0;const queue=[];return load=>new Promise((resolve,reject)=>{const run=()=>{active++;Promise.resolve().then(load).then(resolve,reject).finally(()=>{active--;queue.shift()?.();});};if(active<limit)run();else queue.push(run);});}

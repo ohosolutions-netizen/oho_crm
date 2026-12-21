@@ -182,6 +182,7 @@ export async function GET(req?: Request) {
           c,
           params.get("from") || today.slice(0, 7) + "-01",
           params.get("to") || today,
+          params.get("section") || "all",
         ),
         { headers: { "Cache-Control": "no-store" } },
       );

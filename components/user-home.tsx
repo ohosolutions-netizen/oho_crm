@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, Check, Clock, Inbox, TrendingUp } from "lucide-react";
-import { readJSON } from "../lib/http";
+import { fetchJSON } from "../lib/http";
+import { ClientCache } from "../lib/client-cache";
 import {
   followUpAction,
   followUpDate,
@@ -26,6 +27,7 @@ export type HomeData = {
 };
 
 type Props = {
+  userId: string;
   version: number;
   merge: (records: CRMRecord[]) => void;
   open: (record: CRMRecord) => void;
@@ -34,6 +36,7 @@ type Props = {
   can: (module: string, action: Action) => boolean;
   complete: (record: CRMRecord) => void;
 };
+const homeCache = new ClientCache<HomeData>(4, 2 * 1024 * 1024, 30_000);
 
 const displayDate = (value: string) =>
   new Intl.DateTimeFormat("en-IN", {
@@ -54,21 +57,25 @@ export default function UserHome(props: Props) {
     [from, setFrom] = useState(today),
     [to, setTo] = useState(today),
     [applied, setApplied] = useState({ from: today, to: today }),
-    [data, setData] = useState<HomeData | null>(null),
+    [data, setData] = useState<HomeData | null>(() => homeCache.get(props.userId + ":" + props.version + ":" + today + ":" + today)?.value || null),
     [busy, setBusy] = useState(true),
     [error, setError] = useState("");
 
   useEffect(() => {
     const abort = new AbortController();
-    setBusy(true);
+    const key = props.userId + ":" + props.version + ":" + applied.from + ":" + applied.to;
+    const cached = homeCache.get(key);
+    if (cached) { setData(cached.value); props.merge([...cached.value.records, ...cached.value.relatedRecords]); if (cached.fresh) { setBusy(false); return; } }
+    else setData(null);
+    setBusy(!cached);
     setError("");
     const params = new URLSearchParams({ mode: "home", ...applied });
-    fetch("/api/crm?" + params, { signal: abort.signal })
-      .then(async (response) => {
-        const body = (await readJSON(response)) as HomeData & { error?: string };
+    fetchJSON<HomeData & { error?: string }>("/api/crm?" + params, { signal: abort.signal })
+      .then(({response, body}) => {
         if (!response.ok) throw new Error(body.error || "Unable to load your home page.");
         if (!abort.signal.aborted) {
           setData(body);
+          homeCache.set(key, body);
           props.merge([...body.records, ...body.relatedRecords]);
         }
       })
@@ -80,7 +87,7 @@ export default function UserHome(props: Props) {
         if (!abort.signal.aborted) setBusy(false);
       });
     return () => abort.abort();
-  }, [applied, props.version]);
+  }, [applied, props.version, props.userId]);
 
   const byId = useMemo(
       () => new Map((data?.records || []).map((record) => [record.id, record])),

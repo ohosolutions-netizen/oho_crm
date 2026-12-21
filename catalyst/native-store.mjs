@@ -4,17 +4,59 @@ import {rows,insert,update,quote,query,first} from './client.mjs';
 import {entities} from './delta.mjs';import {project} from './projections.mjs';
 import {encodeNativePayload,decodeNativePayload} from './native-record-codec.mjs';
 import {leadPhoneTail} from './direct-write-plan.mjs';
+import {nativePagePlan} from './native-page-plan.mjs';
+import {pageReads,ReadCache} from './read-cache.mjs';
+import {concurrencyLimit} from './concurrency.mjs';
+const boundedRead=concurrencyLimit(4);
+const configurations=new ReadCache({ttl:15000,maxEntries:2,maxBytes:2*1024*1024});
 export const nativeTables={companies:'Companies',contacts:'Contacts',enquiries:'Leads',leadEnquiries:'Enquiries',integrationErrors:'IntegrationErrors',opportunities:'Opportunities',activities:'Activities',proposals:'Proposals',invoices:'Invoices',projects:'Implementations'};
 const empty=()=>Object.fromEntries(entities.map(t=>[t,[]]));const fail=(message,status=409)=>Object.assign(new Error(message),{status});
 async function payload(row){if(!row.DataJson)return null;const header=JSON.parse(row.DataJson);return decodeNativePayload(row.DataJson,header.bodyRef?await rows('BackendChunks','CommitAppId='+quote(header.bodyRef)):[]);}
+export const decodeRow=payload;
 function includeFrameAudits(state,frame){for(const audit of frame?.audits||[frame?.audit])if(audit&&!state.audit.some(item=>item.id===audit.id))state.audit.push(audit);}
 async function stored(value){const encoded=encodeNativePayload(value);for(let i=0;i<encoded.chunks.length;i+=100)await insert('BackendChunks',encoded.chunks.slice(i,i+100));return encoded.data;}
 const confirmedAudits=new Set();
 async function repairAudit(audit){if(!audit||confirmedAudits.has(audit.id))return;const existing=await rows('AuditLog','AppId='+quote(audit.id));if(!existing.length)await writeAudit(audit);confirmedAudits.add(audit.id);}
 async function writeAudit(audit){const state=empty();state.audit=[audit];const row=project(state).AuditLog[0];row.DataJson=await stored(audit);await insert('AuditLog',[row]);confirmedAudits.add(audit.id);if(confirmedAudits.size>50000)confirmedAudits.clear();}
-export async function metadata(){const [commit,marker,sessions]=await Promise.all([first('BackendCommits',"AppId LIKE '*:config:*'",'ORDER BY Revision DESC'),first('Settings',"SettingKey='native_configuration_revision' AND IsDeleted=false"),rows('Settings',"SettingKey LIKE 'session:*' AND IsDeleted=false")]);if(commit&&String(marker?.SettingValue)!==String(commit.Revision))throw fail('User configuration requires the transaction path.',428);const state=empty();const batches=await Promise.all(['Roles','Profiles','Users'].map(table=>rows(table,'IsDeleted=false')));for(let i=0;i<3;i++){const key=['roles','profiles','users'][i];for(const row of batches[i]){const value=await payload(row);if(!value)throw fail('User configuration requires reconciliation.',503);state[key].push(value);}}for(const row of sessions)if(row.SettingKey)state.settings.push({key:row.SettingKey,value:row.SettingValue||''});return state;}
-export async function nativePageWorkingState(module,state,ownerWhere,search=''){
+export async function metadata(){
+  const [commit,marker,sessions]=await Promise.all([first('BackendCommits',"AppId LIKE '*:config:*'",'ORDER BY Revision DESC'),first('Settings',"SettingKey='native_configuration_revision' AND IsDeleted=false"),rows('Settings',"SettingKey LIKE 'session:*' AND IsDeleted=false")]);
+  if(commit&&String(marker?.SettingValue)!==String(commit.Revision))throw fail('User configuration requires the transaction path.',428);
+  const revision=String(commit?.Revision||'unversioned');
+  const loadConfiguration=async()=>{
+    const value={roles:[],profiles:[],users:[]};const batches=await Promise.all(['Roles','Profiles','Users'].map(table=>rows(table,'IsDeleted=false')));
+    for(let i=0;i<3;i++)for(const row of batches[i]){const data=await payload(row);if(!data)throw fail('User configuration requires reconciliation.',503);value[['roles','profiles','users'][i]].push(data);}
+    return value;
+  };
+  const configuration=commit?await configurations.get(revision,loadConfiguration):await loadConfiguration();
+  const state={...empty(),...configuration,configurationRevision:revision};
+  for(const row of sessions)if(row.SettingKey)state.settings.push({key:row.SettingKey,value:row.SettingValue||''});return state;
+}
+export async function nativePageWorkingState(module,state,ownerWhere,search='',params){
   const table=nativeTables[module];if(!table)return null;
+  const plan=nativePagePlan(module,params,ownerWhere,quote);
+  if(plan){
+    const key=JSON.stringify([state.configurationRevision||'',module,plan.where,plan.page,plan.size]);
+    const page=await pageReads.get(key,async()=>{
+      const [data,groups]=await Promise.all([
+        query(`SELECT * FROM ${table} WHERE ${plan.where} ORDER BY EntityUpdatedAt DESC,AppId ASC LIMIT ${plan.page*plan.size},${plan.size}`),
+        query(`SELECT ${plan.column?plan.column+',':''}COUNT(ROWID) FROM ${table} WHERE ${plan.where}${plan.column?' GROUP BY '+plan.column:''}`)
+      ]);
+      const counts=new Map();
+      for(const value of groups){const row=value[table]||value;const stage=plan.normalize(plan.column?row[plan.column]:'');counts.set(stage,(counts.get(stage)||0)+Number(row['COUNT(ROWID)']||0));}
+      return {rows:data.map(value=>value[table]||value),stageCounts:[...counts].map(([stage,count])=>({stage,count}))};
+    });
+    const registry=new Map();
+    const add=async(row,source)=>{const frame=await payload(row),record=frame?.record||frame;if(!record?.id||typeof record.data!=='string')throw fail('Invalid stored record.',503);registry.set(record.id,{row,record,frame,table:source});};
+    await Promise.all(page.rows.map(row=>add(row,table)));
+    const ids=[...registry.keys()];
+    const companies=[...new Set([...registry.values()].map(value=>value.record.company_id).filter(Boolean))];
+    await Promise.all([
+      ...(module==='enquiries'&&ids.length?[(async()=>{for(const row of await rows('Enquiries','LeadAppId IN ('+ids.map(quote).join(',')+') AND IsDeleted=false'))await add(row,'Enquiries');})()]:[]),
+      ...(companies.length?[(async()=>{for(const row of await rows('Companies','AppId IN ('+companies.map(quote).join(',')+') AND IsDeleted=false'))await add(row,'Companies');})()]:[])
+    ]);
+    state.records=[...registry.values()].map(value=>value.record);
+    return {state,registry,pageInfo:{ids,page:plan.page,pageSize:plan.size,total:page.stageCounts.reduce((total,row)=>total+row.count,0),stageCounts:page.stageCounts}};
+  }
   const registry=new Map();
   const add=async(row,sourceTable)=>{
     const frame=await payload(row);if(!frame)throw fail('Stored record requires reconciliation.',503);
@@ -29,19 +71,22 @@ export async function nativePageWorkingState(module,state,ownerWhere,search=''){
   let where=ownerWhere==='1=1'?'IsDeleted=false':'('+ownerWhere+') AND IsDeleted=false';
   // Numeric ID/phone searches are literal within JSON too. Keep chunked rows
   // as candidates and let recordPage apply the exact canonical predicate.
-  if(ownerWhere==='1=1'&&/^\d+$/.test(search)){
-    const companies=await rows('Companies','Name LIKE '+quote('*'+search+'*')+' AND IsDeleted=false');
+  const searchToken=/^\d+$/.test(search)?search:search.match(/[a-zA-Z0-9]{2,}/)?.[0];
+  if(ownerWhere==='1=1'&&searchToken){
+    const companies=await rows('Companies','Name LIKE '+quote('*'+searchToken+'*')+' AND IsDeleted=false');
     const companyMatch=module!=='companies'&&companies.length&&companies.length<=100?' OR CompanyAppId IN ('+companies.map(row=>quote(row.AppId)).join(',')+')':'';
-    if(companies.length<=100)where+=' AND (DataJson LIKE '+quote('*'+search+'*')+' OR DataJson LIKE '+quote('*bodyRef*')+companyMatch+')';
+    if(companies.length<=100)where+=' AND (DataJson LIKE '+quote('*'+searchToken+'*')+' OR DataJson LIKE '+quote('*bodyRef*')+companyMatch+')';
   }
-  await Promise.all((await rows(table,where)).map(row=>add(row,table)));
+  const candidates=params?await pageReads.get(JSON.stringify(['candidates',state.configurationRevision,module,where]),async()=>{
+    const count=(await query(`SELECT COUNT(ROWID) FROM ${table} WHERE ${where}`))[0];const total=Number((count?.[table]||count)?.['COUNT(ROWID)']||0);
+    return (await Promise.all(Array.from({length:Math.ceil(total/200)},(_,index)=>boundedRead(async()=>(await query(`SELECT * FROM ${table} WHERE ${where} ORDER BY AppId ASC LIMIT ${index*200},200`)).map(row=>row[table]||row))))).flat();
+  }):await rows(table,where);
+  await Promise.all(candidates.map(row=>boundedRead(()=>add(row,table))));
   const leadIds=module==='enquiries'?[...registry.keys()]:[];
   // Counters only need enquiries attached to the selected owner's leads.
-  for(let i=0;i<leadIds.length;i+=100)
-    await Promise.all((await rows('Enquiries','LeadAppId IN ('+leadIds.slice(i,i+100).map(quote).join(',')+') AND IsDeleted=false')).map(row=>add(row,'Enquiries')));
+  await Promise.all(Array.from({length:Math.ceil(leadIds.length/100)},(_,i)=>boundedRead(async()=>{for(const row of await rows('Enquiries','LeadAppId IN ('+leadIds.slice(i*100,i*100+100).map(quote).join(',')+') AND IsDeleted=false'))await add(row,'Enquiries');})));
   const companyIds=[...new Set([...registry.values()].map(value=>value.record.company_id).filter(Boolean))];
-  for(let i=0;i<companyIds.length;i+=100)
-    await Promise.all((await rows('Companies','AppId IN ('+companyIds.slice(i,i+100).map(quote).join(',')+') AND IsDeleted=false')).map(row=>add(row,'Companies')));
+  await Promise.all(Array.from({length:Math.ceil(companyIds.length/100)},(_,i)=>boundedRead(async()=>{for(const row of await rows('Companies','AppId IN ('+companyIds.slice(i*100,i*100+100).map(quote).join(',')+') AND IsDeleted=false'))await add(row,'Companies');})));
   state.records=[...registry.values()].map(value=>value.record);
   return {state,registry};
 }

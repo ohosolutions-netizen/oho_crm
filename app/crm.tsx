@@ -2,7 +2,9 @@
 
 import { fetchJSON, readJSON } from "../lib/http";
 
-import { useEffect, useState, useRef, useMemo, type FormEvent } from "react";
+import { useEffect, useState, useRef, useMemo, lazy, Suspense, type FormEvent } from "react";
+import { ClientCache, retainRecords } from "../lib/client-cache";
+import { optimisticRecord, rollbackRecord } from "../lib/optimistic-record";
 
 import {
   LayoutDashboard,
@@ -72,16 +74,15 @@ import {
   type LeadView,
 } from "../lib/lead-views";
 
-import OverviewDashboard, {
-  type DashboardData,
-} from "../components/overview-dashboard";
-import UserHome from "../components/user-home";
-import AdminDashboard from "../components/admin-dashboard";
-import UserAnalytics from "../components/user-analytics";
+import type { DashboardData } from "../components/overview-dashboard";
+const OverviewDashboard = lazy(() => import("../components/overview-dashboard"));
+const UserHome = lazy(() => import("../components/user-home"));
+const AdminDashboard = lazy(() => import("../components/admin-dashboard"));
+const UserAnalytics = lazy(() => import("../components/user-analytics"));
 import PaymentPlanPanel, { PaymentReceiptControls } from "../components/payment-plan-panel";
-import CollectionsDashboard from "../components/collections-dashboard";
+const CollectionsDashboard = lazy(() => import("../components/collections-dashboard"));
 import RecordLookup from "../components/record-lookup";
-import RecordsWorkspace from "../components/records-workspace";
+const RecordsWorkspace = lazy(() => import("../components/records-workspace"));
 
 import EmailEntry from "../components/email-entry";
 
@@ -308,8 +309,8 @@ export default function CRM() {
     pageSize: number;
     stageCounts: { stage: string; count: number }[];
     followupCounts?: { label: string; count: number }[];
-  }>({ records: [], total: 0, page: 0, pageSize: 50, stageCounts: [] });
-  const pageCache = useRef(new Map<string, typeof pageData>());
+  }>({ records: [], total: 0, page: 0, pageSize: 10, stageCounts: [] });
+  const pageCache = useRef(new ClientCache<typeof pageData>());
   const pageCacheKey = (
     module: string,
     page: number,
@@ -334,12 +335,11 @@ export default function CRM() {
     >([]),
     [overdueCount, setOverdueCount] = useState(0);
   function mergeRecords(records: CRMRecord[]) {
-    const ids = new Set(records.map((r) => r.id));
     setState((s) =>
       s
         ? {
             ...s,
-            records: [...records, ...s.records.filter((r) => !ids.has(r.id))],
+            records: retainRecords(records, s.records, new Set(selected ? s.records.filter(record => record.id === selected.id || record.companyId === selected.id || [record.data.enquiryId, record.data.opportunityId, record.data.proposalId].includes(selected.id) || Object.values(selected.data).includes(record.id)).map(record => record.id) : [])),
           }
         : s,
     );
@@ -347,7 +347,7 @@ export default function CRM() {
   function dashboardLoaded(d: DashboardData) {
     mergeRecords([...d.records, ...d.relatedRecords]);
     setDashboardCounts(d.counts);
-    setOverdueCount(
+    if (d.followupCounts.length) setOverdueCount(
       d.followupCounts.find((r) => r.label === "Overdue")?.count || 0,
     );
   }
@@ -416,14 +416,14 @@ export default function CRM() {
       ),
       cached = pageCache.current.get(key);
     if (cached) {
-      setPageData(cached);
+      setPageData(cached.value);
       setPageBusy(false);
       setPageError("");
-      mergeRecords(cached.records);
-      return;
+      mergeRecords(cached.value.records);
+      if (cached.fresh) return;
     }
     const abort = new AbortController();
-    setPageBusy(true);
+    setPageBusy(!cached);
     setPageError("");
     const timer = setTimeout(
       () => {
@@ -431,7 +431,7 @@ export default function CRM() {
           mode: "page",
           module: view,
           page: String(pageIndex),
-          pageSize: "50",
+          pageSize: "10",
           search: query,
           filter,
           owner: ownerFilter,
@@ -444,6 +444,9 @@ export default function CRM() {
           }
         >("/api/crm?" + params, { signal: abort.signal })
           .then(({ response, body }) => {
+            if (response.status === 401 || response.status === 403) {
+              pageCache.current.clear(); setPageData(previous => ({ ...previous, records: [], total: 0 }));
+            }
             if (!response.ok)
               throw Error(body.error || "Unable to load records.");
             if (!abort.signal.aborted) {
@@ -510,11 +513,11 @@ export default function CRM() {
     setOwnerFilter("mine");
     setMenu(false);
     setPageData(
-      cached || {
+      cached?.value || {
         records: [],
         total: 0,
         page: 0,
-        pageSize: 50,
+        pageSize: 10,
         stageCounts: [],
       },
     );
@@ -633,6 +636,7 @@ export default function CRM() {
   }
 
   function closeRecord() {
+    setState(current => current ? { ...current, records: retainRecords(pageData.records, current.records) } : current);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       url.searchParams.delete("record");
@@ -788,6 +792,15 @@ export default function CRM() {
   );
 
   async function save(payload: Record<string, unknown>) {
+    const previous = state?.records.find(record => record.id === payload.id);
+    const token = crypto.randomUUID(), preview = optimisticRecord(previous, payload, token);
+    if (previous?.data.__pendingToken) throw new Error("This record is still saving. Wait for confirmation before making another change.");
+    if (preview) {
+      mergeRecords([preview]);
+      setPageData(current => ({ ...current, records: current.records.map(record => record.id === preview.id ? preview : record) }));
+      setSelected(current => current?.id === preview.id ? preview : current);
+    }
+    try {
     const response = await fetch("/api/crm", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -866,6 +879,27 @@ export default function CRM() {
     } else await reload();
     setNotice("Changes saved");
     return body;
+    } catch (reason) {
+      if (preview && previous) {
+        setState(current => current ? { ...current, records: current.records.map(record => rollbackRecord(record, previous, token)) } : current);
+        setPageData(current => ({ ...current, records: current.records.map(record => rollbackRecord(record, previous, token)) }));
+        setSelected(current => current ? rollbackRecord(current, previous, token) : current);
+        pageCache.current.clear();
+      }
+      throw reason;
+    }
+  }
+
+  function saveStageQuickly(payload: Record<string, unknown>): Promise<unknown> {
+    const target = transitionTarget;
+    if (!target || !optimisticRecord(target.record, payload, "check")) return save(payload);
+    const pending = save(payload);
+    setTransitionTarget(null);
+    void pending.catch(reason => {
+      setError(reason instanceof Error ? reason.message : "The stage update could not be confirmed. Refresh the record before retrying.");
+      setTransitionTarget(current => current || { ...target, record: { ...target.record, data: { ...target.record.data, ...(payload.data as Record<string, string>), status: target.record.data.status || "", stage: target.record.data.stage || "" } } });
+    });
+    return Promise.resolve({ pending: true });
   }
 
   async function bulkUpdateUsers() {
@@ -936,6 +970,7 @@ export default function CRM() {
     const r = await fetch("/api/identity", { method: "DELETE" });
     if (r.ok) {
       setState(null);
+      pageCache.current.clear();
       setError("");
       setSelected(null);
       setEditor(null);
@@ -943,7 +978,7 @@ export default function CRM() {
         records: [],
         total: 0,
         page: 0,
-        pageSize: 50,
+        pageSize: 10,
         stageCounts: [],
       });
       setDashboardCounts([]);
@@ -995,6 +1030,7 @@ export default function CRM() {
   }
 
   function updateStage(r: CRMRecord, stage: string) {
+    if (r.data.__pendingToken) { setNotice("This record is still saving. Wait for confirmation."); return; }
     setTransitionTarget({ record: r, stage });
   }
 
@@ -1228,6 +1264,7 @@ export default function CRM() {
           </div>
         </header>
 
+        <Suspense fallback={<main className="content"><div className="record-loading" role="status"><span className="spinner" />Loading screen…</div></main>}>
         <main className="content">
           {error && (
             <div className="error-banner" role="alert">
@@ -1312,6 +1349,7 @@ export default function CRM() {
 
           {view === "home" && (
             <UserHome
+              userId={state.me.id}
               version={version}
               merge={mergeRecords}
               open={openHomeTask}
@@ -1326,6 +1364,7 @@ export default function CRM() {
 
           {view === "dashboard" && (
             <OverviewDashboard
+              userId={state.me.id}
               version={version}
               can={can}
               loaded={dashboardLoaded}
@@ -1385,7 +1424,7 @@ export default function CRM() {
               pagination={{
                 page: pageIndex,
                 total: pageData.total,
-                pageSize: 50,
+                pageSize: 10,
                 busy: pageBusy,
                 changePage: setPageIndex,
                 stageCounts: pageData.stageCounts,
@@ -1839,6 +1878,7 @@ export default function CRM() {
             <span>India Standard Time</span>
           </footer>
         </main>
+        </Suspense>
       </div>
 
       {notice && (
@@ -1912,7 +1952,7 @@ export default function CRM() {
           canEditActivities={can("activities", "edit")}
           refresh={refreshTransition}
           close={() => setTransitionTarget(null)}
-          save={save}
+          save={saveStageQuickly}
         />
       )}
 
@@ -2200,6 +2240,7 @@ function Detail({
               edit={
                 can(r.module, "edit") &&
                 !r.data.paymentPlanId &&
+                !r.data.__pendingToken &&
                 !(r.module === "enquiries" && r.data.status === "Converted")
                   ? edit
                   : undefined
@@ -2207,6 +2248,7 @@ function Detail({
               remove={
                 can(r.module, "delete") &&
                 !r.data.paymentPlanId &&
+                !r.data.__pendingToken &&
                 !(r.module === "enquiries" && r.data.status === "Converted")
                   ? remove
                   : undefined
@@ -2227,6 +2269,7 @@ function Detail({
             <span>Loading record details...</span>
           </div>
         )}
+        {r.data.__pendingToken && <p role="status" className="record-loading">Saving changes…</p>}
         <div className="detail-title">
           <span className="detail-symbol">
             <Icon size={27} />

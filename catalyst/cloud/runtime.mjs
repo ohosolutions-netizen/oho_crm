@@ -31,4 +31,4 @@ async function batch(statements){
   }catch(e){if(!published)await releaseRecords(leases).catch(()=>{});try{c.db.exec('ROLLBACK');}catch{}if(e.status===409)throw new APIError(e.message,409);if(e.status)throw new APIError(e.message,e.status);throw e;}
   finally{finishTracking(c.db);}
 }
-export const env={DB:{prepare:sql=>new Statement(sql),batch}};
+export const env={DB:{prepare:sql=>new Statement(sql),batch,pageInfo:()=>current().nativePageInfo}};
