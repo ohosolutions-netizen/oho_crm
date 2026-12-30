@@ -2,7 +2,7 @@ import {current} from './context.mjs';
 import config from '../project.json';
 import {concurrencyLimit} from '../concurrency.mjs';
 const schedule=concurrencyLimit(6);
-function execute(sql){const context=current();return schedule(async()=>{const start=performance.now();context.queryCount=(context.queryCount||0)+1;try{return await context.app.zcql().executeZCQLQuery(sql);}finally{context.queryMs=(context.queryMs||0)+performance.now()-start;}});}
+function execute(sql){const context=current();return schedule(async()=>{const start=performance.now();context.queryCount=(context.queryCount||0)+1;try{return await context.app.zcql().executeZCQLQuery(sql);}catch(error){context.lastFailedOperation={service:'ZCQL',queryShape:sql.replace(/'(?:''|[^'])*'/g,"'?'"),durationMs:Math.round(performance.now()-start)};throw error;}finally{context.queryMs=(context.queryMs||0)+performance.now()-start;}});}
 export {config};
 export const quote=value=>"'"+String(value).replaceAll('\\','\\\\').replaceAll("'","''")+"'";
 export async function rows(table,where='',suffix=''){

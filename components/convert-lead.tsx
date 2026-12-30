@@ -5,6 +5,7 @@ import { AlertCircle, ArrowRight, Check, Plus, X } from "lucide-react";
 import { followUpDate, type CRMRecord, type PermissionMap } from "../lib/model";
 import DateTimePicker from "./date-time-picker";
 import RecordLookup from "./record-lookup";
+import { readJSON } from "../lib/http";
 
 type Props = {
   lead: CRMRecord;
@@ -54,7 +55,7 @@ export default function ConvertLeadDialog({ lead, state, close, save }: Props) {
     });
     fetch("/api/crm?" + params, { signal: abort.signal })
       .then(async (response) => {
-        const body = (await response.json()) as {
+        const body = (await readJSON(response)) as {
           opportunity?: { id: string; title: string } | null;
           error?: string;
         };
@@ -85,7 +86,7 @@ export default function ConvertLeadDialog({ lead, state, close, save }: Props) {
     });
     fetch("/api/crm?" + params, { signal: abort.signal })
       .then(async (response) => {
-        const body = (await response.json()) as {
+        const body = (await readJSON(response)) as {
           records?: CRMRecord[];
           error?: string;
         };

@@ -3,6 +3,9 @@ import { cookies } from 'next/headers';
 import { catalystDatabase } from './catalyst-database';
 import { fullPermissions, hasPermission, visibleOwner, normalizeData, type Role, type Member, type PermissionMap, type CRMRecord, type Action } from './model';
 export class APIError extends Error { status: number; constructor(message: string, status=400) { super(message); this.status=status; } }
+type ServerDiagnostics={onError?:(error:unknown)=>void;onActor?:(actor:{id:string;name:string;email:string})=>void};
+let serverDiagnostics:ServerDiagnostics={};
+export function configureServerDiagnostics(observer:ServerDiagnostics){serverDiagnostics=observer;}
 export function database() { const local=env as typeof env & {OHO_CATALYST_URL?:string;OHO_CATALYST_TOKEN?:string};if(local.OHO_CATALYST_URL&&local.OHO_CATALYST_TOKEN)return catalystDatabase(local.OHO_CATALYST_URL,local.OHO_CATALYST_TOKEN);if(!env.DB) throw new APIError('Database unavailable. Please retry shortly.',503); return env.DB; }
 export async function rows<T>(sql:string,...args: unknown[]):Promise<T[]> { return (await database().prepare(sql).bind(...args).all<T>()).results; }
 export async function log(actor:string,action:string,target:string,details:unknown) {
@@ -68,6 +71,7 @@ export async function authenticate(emailValue:unknown,passwordValue:unknown,setu
   const token=base64url(crypto.getRandomValues(new Uint8Array(32))),expiresAt=Date.now()+30*24*60*60*1000;
   await database().prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(`session:${await digest(token)}`,JSON.stringify({userId:me.id,expiresAt})).run();
   await log(me.id,setup?'password_created':'sign_in',me.id,{email:me.email});
+  serverDiagnostics.onActor?.({id:me.id,name:me.name,email:me.email});
   return {me,token};
 }
 export async function requestPasswordReset(emailValue:unknown,baseUrl:string) {
@@ -118,6 +122,7 @@ export async function context() {
   const roles=await rows<Role>('SELECT id,name,parent_id AS parentId,share_peers AS sharePeers FROM roles');
   const profiles=await rows<{id:string;name:string;permissions:string}>('SELECT * FROM profiles');
   const permissions:PermissionMap=JSON.parse(profiles.find(p=>p.id===me.profileId)?.permissions||'{}');
+  serverDiagnostics.onActor?.({id:me.id,name:me.name,email:me.email});
   return {me,members,roles,profiles,permissions};
 }
 export type Context=Awaited<ReturnType<typeof context>>;
@@ -126,7 +131,11 @@ export function canSee(c:Context,r:CRMRecord) { return hasPermission(c.permissio
 export async function allRecords(where='',args:unknown[]=[],suffix=''):Promise<CRMRecord[]> {
   return (await rows<Omit<CRMRecord,'data'> & {data:string}>('SELECT id,module,title,owner_id AS ownerId,company_id AS companyId,data,created_at AS createdAt,updated_at AS updatedAt FROM records'+(where?' WHERE '+where:'')+' ORDER BY updated_at DESC'+(suffix?' '+suffix:''),...args)).map(r=>({...r,data:normalizeData(r.module,JSON.parse(r.data))}));
 }
-export function errorResponse(error:unknown) { return Response.json({error:error instanceof APIError?error.message:'Unable to complete this request.'},{status:error instanceof APIError?error.status:500,headers:{'Cache-Control':'no-store'}}); }
+export function errorResponse(error:unknown) {
+  const status=error instanceof APIError?error.status:500;
+  if(status>=500||status===408||status===429)serverDiagnostics.onError?.(error);
+  return Response.json({error:error instanceof APIError?error.message:'Unable to complete this request.'},{status,headers:{'Cache-Control':'no-store'}});
+}
 export function checkOrigin(req:Request) {
   const origin=req.headers.get('origin'); if(origin&&origin!==new URL(req.url).origin) throw new APIError('Invalid request origin.',403);
 }

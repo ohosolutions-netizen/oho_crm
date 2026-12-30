@@ -9,28 +9,46 @@ import {requestContext} from './context.mjs';
 import {latest,restore,memory} from '../state.mjs';
 import * as crm from '../../app/api/crm/route.ts';
 import * as identity from '../../app/api/identity/route.ts';
-import {configurePasswordResetEmailSender,context} from '../../lib/server.ts';
+import {configurePasswordResetEmailSender,configureServerDiagnostics,checkOrigin,context} from '../../lib/server.ts';
+import {observeRequest,incidentReport,sendIncident} from './incidents.mjs';
+import {acceptClientReport,clientReportDelivered} from './client-incidents.mjs';
 import {documents} from './documents.mjs';
 import {invalidateReads} from '../read-cache.mjs';
 import {nativeDashboardData,nativeDashboardReportState,nativeFollowupWorkingState,nativeHomeState} from '../dashboard-read.mjs';
 let cached,tail=Promise.resolve();
+configureServerDiagnostics({onError:error=>{const c=requestContext.getStore();if(c)c.failure=error;},onActor:actor=>{const c=requestContext.getStore();if(c)c.actor=actor;}});
 async function loadDatabase(commit){if(cached?.revision===commit.Revision)return cached;cached?.db.close();cached=undefined;const restored=await restore(commit);return cached={revision:restored.revision,db:memory(restored.state),count:restored.state.records.length};}
 export default async function handler(req,res){
+  return observeRequest(req,res,()=>catalyst.initialize(req,{scope:'admin'}),c=>dispatch(req,res,c));
+}
+async function dispatch(req,res,c){
   const started=performance.now();let ready=started,queued=0;
   let release;
   const acquire=async()=>{if(release)return;const waiting=performance.now();const before=tail;tail=new Promise(resolve=>{release=resolve;});await before;queued+=performance.now()-waiting;};
   // Mutations and checkpoint-backed requests share a database. Native GETs
   // have their own database and must not queue behind an unrelated slow read.
-  if(!['GET','HEAD'].includes(req.method))await acquire();
-  const c={req,app:catalyst.initialize(req,{scope:'admin'})};
+  if(!['GET','HEAD'].includes(req.method)&&!new URL(req.url,'https://crm.invalid').pathname.endsWith('/api/client-error'))await acquire();
   await requestContext.run(c,async()=>{
     try{
       const url=new URL(req.url,'https://'+req.headers.host),path=url.pathname;
       if(path.endsWith('/api/crm')&&!/(?:^|;\s*)oho_crm_session=/.test(req.headers.cookie||'')){
         res.statusCode=401;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({error:'Sign in to continue.'}));return;
       }
-      let body;if(!path.endsWith('/api/documents')&&!['GET','HEAD'].includes(req.method)){if(req.body)body=typeof req.body==='string'?req.body:JSON.stringify(req.body);else{let raw='';for await(const part of req){raw+=part;if(raw.length>2000000)throw new Error('Request too large.');}body=raw;}}
+      let body;if(!path.endsWith('/api/documents')&&!['GET','HEAD'].includes(req.method)){if(req.body)body=typeof req.body==='string'?req.body:JSON.stringify(req.body);else{let raw='';for await(const part of req){raw+=part;if(raw.length>2000000)throw Object.assign(new Error('Request too large.'),{status:413});}body=raw;}if(body?.length>2000000)throw Object.assign(new Error('Request too large.'),{status:413});c.requestBody=body;}
       let input;try{input=body?JSON.parse(body):null;}catch{throw Object.assign(new Error('Invalid request body.'),{status:400});}
+      if(path.endsWith('/api/client-error')){
+        c.clientReport=true;
+        if(req.method!=='POST'){res.statusCode=405;res.end();return;}
+        checkOrigin(new Request('https://'+req.headers.host+req.url,{headers:req.headers}));
+        const state=await metadata();c.db=memory(state);c.direct=true;
+        await context();
+        const observation=acceptClientReport(input,c.actor);
+        const report=incidentReport(c,observation.status||503,new Error('Browser observed a backend failure'),{source:'authenticated-browser',clientObservation:observation});
+        report.request.payload=null;
+        const delivery=await sendIncident(c.app,report);
+        if(delivery==='accepted')clientReportDelivered(input,c.actor);
+        res.statusCode=delivery==='accepted'?200:503;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:delivery==='accepted',referenceId:c.requestId}));return;
+      }
       const bootstrap=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='bootstrap';
       const history=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='history'&&url.searchParams.get('recordHistoryId');
       const page=path.endsWith('/api/crm')&&req.method==='GET'&&url.searchParams.get('mode')==='page';
@@ -72,9 +90,9 @@ export default async function handler(req,res){
       if(working){c.db=memory(working.state);c.direct=true;c.nativeRegistry=working.registry;c.nativePageInfo=working.pageInfo;c.revision=0;}
       else{await acquire();const commit=await latest();if(!commit)throw new Error('CRM migration has not completed.');const loaded=await loadDatabase(commit);c.db=loaded.db;c.revision=loaded.revision;const now=Date.now(),stale=!loaded.nativeMergedAt||now-loaded.nativeMergedAt>15000;if(stale){await mergeNativeRecords(c.db,commit.CommittedAt,req.method==='POST');loaded.nativeMergedAt=now;}if(req.method==='POST')await recoverNativeLeases(c.db);}
 
-      ready=performance.now();
+      ready=performance.now();c.queueMs=Math.round(queued);c.loadMs=Math.round(ready-started-queued);
       if(path.endsWith('/api/health')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({backend:'Zoho Catalyst',revision:c.revision,records:c.db.prepare('SELECT COUNT(*) AS count FROM records').get().count}));return;}
-      if(path.endsWith('/api/documents')){let bytes;if(req.method==='POST'){if(Buffer.isBuffer(req.body))bytes=req.body;else{const parts=[];let size=0;for await(const part of req){size+=part.length;if(size>5*1024*1024)throw Object.assign(new Error('Choose a document up to 5 MB.'),{status:413});parts.push(part);}bytes=Buffer.concat(parts);}}const response=await documents(req,new URL(req.url,'https://'+req.headers.host),bytes);res.statusCode=response.status;for(const[k,v]of response.headers)res.setHeader(k,v);res.end(Buffer.from(await response.arrayBuffer()));return;}
+      if(path.endsWith('/api/documents')){let bytes;if(req.method==='POST'){if(Buffer.isBuffer(req.body))bytes=req.body;else{const parts=[];let size=0;for await(const part of req){size+=part.length;if(size>5*1024*1024)throw Object.assign(new Error('Choose a document up to 5 MB.'),{status:413});parts.push(part);}bytes=Buffer.concat(parts);}c.upload={bytes:bytes.length,contentType:req.headers['content-type']};}const response=await documents(req,new URL(req.url,'https://'+req.headers.host),bytes);res.statusCode=response.status;for(const[k,v]of response.headers)res.setHeader(k,v);res.end(Buffer.from(await response.arrayBuffer()));return;}
 
       const request=new Request('https://'+req.headers.host+req.url,{method:req.method,headers:req.headers,body});
       const escapeHtml=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -95,7 +113,7 @@ export default async function handler(req,res){
       res.setHeader('X-OHO-Query-Count',String(c.queryCount||0));
       if(performance.now()-started>1000)console.info(JSON.stringify({event:'crm_latency',mode:url.searchParams.get('mode'),module:url.searchParams.get('module'),totalMs:Math.round(performance.now()-started),queueMs:Math.round(queued),loadMs:Math.round(ready-started-queued),datastoreRequests:c.queryCount||0}));
       const payload=Buffer.from(await response.text());if(payload.length>50000&&String(req.headers['accept-encoding']||'').includes('gzip')){res.setHeader('Content-Encoding','gzip');res.setHeader('Vary','Accept-Encoding');res.end(gzipSync(payload));}else res.end(payload);
-    }catch(e){console.error('CRM request failed:',e.message);res.statusCode=e.status||503;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({error:e.status?e.message:'Catalyst backend unavailable. Please retry shortly.'} ));}
+    }catch(e){c.failure=e;res.statusCode=e.status||503;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({error:e.status?e.message:'Catalyst backend unavailable. Please retry shortly.',referenceId:c.requestId} ));}
     finally{if(!['GET','HEAD'].includes(req.method))invalidateReads();if(c.direct){c.db?.close();if(c.changedRecordIds&&cached)cached.nativeMergedAt=0;}if(cached&&c.db===cached.db)cached.revision=c.revision;release?.();}
   });
 }

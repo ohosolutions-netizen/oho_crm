@@ -32,7 +32,7 @@ export async function documents(req,url,bytes){
  const valid=ext==='pdf'?bytes.subarray(0,5).toString()==='%PDF-':ext.endsWith('x')?bytes.subarray(0,2).toString()==='PK':bytes.subarray(0,4).toString('hex')==='d0cf11e0';if(!valid)throw new APIError('The document content does not match its file type.');
  const dir=await mkdtemp(join(tmpdir(),'oho-proposal-'));let uploaded,store;const started=Date.now();
  try{await writeFile(join(dir,name),bytes);store=folder();uploaded=await store.uploadFile({name,code:createReadStream(join(dir,name))});const doc={id:crypto.randomUUID(),opportunityId:opportunity.id,actorId:c.me.id,name,size:bytes.length,mime:types[ext],folderId:proposalFolderId,fileId:String(uploaded.id),uploadedAt:new Date().toISOString()};await database().prepare('INSERT INTO settings (key,value) VALUES (?,?)').bind('proposal-upload:'+doc.id,JSON.stringify(doc)).run();console.log('Proposal document stored',{opportunityId:opportunity.id,size:bytes.length,durationMs:Date.now()-started});return Response.json({id:doc.id,name:doc.name,size:doc.size});}
- catch(e){if(uploaded&&store)try{await store.deleteFile(String(uploaded.id));}catch{}if(e instanceof APIError)throw e;console.error('Proposal document storage failed:',e.message);throw new APIError('Unable to store the document. Please retry shortly.',503);}finally{await rm(dir,{recursive:true,force:true});}
+ catch(e){if(uploaded&&store)try{await store.deleteFile(String(uploaded.id));}catch{}if(e instanceof APIError)throw e;throw Object.assign(new APIError('Unable to store the document. Please retry shortly.',503),{cause:e});}finally{await rm(dir,{recursive:true,force:true});}
 }
 
 
